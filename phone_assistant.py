@@ -248,6 +248,7 @@ DEFAULT_CALLER_GAIN = float(DEFAULTS["settings"]["caller_gain"])                
 DEFAULT_NOISE_GATE_BASE = int(DEFAULTS["settings"]["noise_gate_base"])             # Default base noise gate (RMS)
 DEFAULT_VAD_START_SENSITIVITY = DEFAULTS["settings"]["vad_start_sensitivity"]  # Default VAD start sensitivity (how easily speech is detected)
 MEMORY_DETAIL_FULL = "full"   # Value of the memory detail setting that sends the conversation of each remembered call instead of only its summary
+DEFAULT_MEMORY_MAX_CALLS = int(DEFAULTS["settings"]["memory_max_calls"])   # Default number of earlier calls remembered (0 = no memory unless a number or category rule sets its own)
 DEFAULT_MEMORY_DETAIL = DEFAULTS["settings"]["memory_detail"]   # Default detail of each remembered call
 DEFAULT_MEMORY_CALL_CHARS = int(DEFAULTS["settings"]["memory_call_chars"])   # Default maximum characters of the conversation of one remembered call
 DEFAULT_VAD_PREFIX_PADDING_MS = int(DEFAULTS["settings"]["vad_prefix_padding_ms"])      # Default VAD prefix padding (ms)
@@ -2951,9 +2952,9 @@ class PhoneAssistant:
             return ""
 
         try:
-            max_calls = max(1, int(get_config("memory_max_calls", "1")))
+            max_calls = max(0, int(get_config("memory_max_calls", str(DEFAULT_MEMORY_MAX_CALLS))))
         except ValueError:
-            max_calls = 1
+            max_calls = DEFAULT_MEMORY_MAX_CALLS
         try:
             max_days = max(1, int(get_config("memory_max_days", "30")))
         except ValueError:
@@ -3024,6 +3025,11 @@ class PhoneAssistant:
                     scope = "category" if category_rule else "number"
 
             print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Memory] Mode={memory_mode} Scope={scope} Calls={max_calls} Days={max_days} Chars={max_chars}{_R}")
+
+            if max_calls <= 0:
+                print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Memory] No memory for this call: calls to remember is 0 and no rule of the number or category sets its own.{_R}")
+                self.dbg.log("memory_context", scope=scope, calls_found=0, calls_used=0, chars=0, max_calls=0, max_days=max_days, max_chars=max_chars)
+                return ""
 
             cutoff_str = (datetime.datetime.now() - datetime.timedelta(days=max_days)).strftime("%Y-%m-%d %H:%M:%S")
 

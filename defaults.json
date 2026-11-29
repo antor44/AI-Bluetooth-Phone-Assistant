@@ -14,7 +14,7 @@
     "language": "en-US",
     "allow_pc_mic": "false",
     "memory_mode": "priority",
-    "memory_max_calls": "1",
+    "memory_max_calls": "0",
     "memory_max_days": "30",
     "memory_max_chars": "2500",
     "memory_detail": "summary",

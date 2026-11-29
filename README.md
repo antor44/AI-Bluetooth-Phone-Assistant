@@ -124,7 +124,7 @@ To overcome these commercial barriers (but not, of course, the legal ones), I ha
 * **📬 Dedicated Caller Messages Inbox:** Stores messages captured via `save_message` with exact date/time, caller name, phone number, and Read/Unread filters.
 * **🎙️ Optional Online Transcription (`gemini-3.5-transcribe-live`):** A second, independent live transcription of the caller, made in parallel by Google. It gets a language hint and a vocabulary (the assistant's name, your name and extra names or terms you enter in the Web GUI), so names and technical words come out better. Only the caller's speech is sent, and if it fails the call is not affected. See [Pricing](#pricing).
 * **📝 AI Summaries & Call Classification:** after every call the AI writes a short summary and classifies the call (`PERSONAL`, `WORK`, `PRIORITY`, `SPAM`, `GENERAL`). Both are shown in the call log.
-* **🧠 Tiered Call Memory:** the secretary can remember earlier calls, with a priority system (number rule > category rule > general). By default she receives the summaries of those calls; optionally, the full conversations of the caller's own number. The memory has limits, and sending full conversations uses a lot more quota and can slow down small devices (see [Call memory, summaries & limits](#call-memory)).
+* **🧠 Tiered Call Memory:** the secretary can remember earlier calls, with a priority system (number rule > category rule > general). The memory is off by default (0 calls) until you switch it on. By default she receives the summaries of those calls; optionally, the full conversations of the caller's own number. The memory has limits, and sending full conversations uses a lot more quota and can slow down small devices (see [Call memory, summaries & limits](#call-memory)).
 * **🎙️ Stereo MP3 Call Recording & Local Monitoring:** Saves synchronized stereo MP3 recordings (Left = Caller, Right = AI) and isolated caller tracks via `lameenc` (WAV fallback). Supports local speaker monitoring with independent volume control while keeping the PC microphone isolated.
 * **🌍 Remote Access (Tor) & Android App:** Optional built-in private Tor onion service with QR pairing and a free Android companion app that polls for new message and call notifications without Google/Firebase push servers.
 
@@ -866,7 +866,7 @@ Although SQLite and the Gemini API natively process UTF-8 encoded Arabic and Heb
 
 1. **Rule of the number** (contact or wildcard): *Inherit*, *No memory for this number* or *Custom limits* (calls and max age; the boxes only count with *Custom limits*).
 2. **Rule of its category:** its own calls, max age and characters (0 = general value).
-3. **Default:** earlier calls of the same number with the general limits.
+3. **Default:** earlier calls of the same number with the general limits. With the default of 0 calls to remember there is no memory until you raise it or give a number or a category its own calls.
 
 The *Memory Scope* selector can also limit everything to one level (only categories, only numbers, only global) or switch the memory off. The *global* scope shares summaries of all non-SPAM calls: an unknown caller could try to ask about other callers.
 
@@ -874,7 +874,7 @@ The *Memory Scope* selector can also limit everything to one level (only categor
 
 | Setting | Range | Default | What it does |
 | :--- | :--- | :--- | :--- |
-| **Calls to remember** | 1–20 | 1 | Only the most recent calls are used. |
+| **Calls to remember** | 0–20 | 0 (no memory) | Only the most recent calls are used. With 0 there is no memory, unless the rule of a number or of a category sets its own calls. |
 | **Max age (days)** | 1–365 | 30 | Older calls are never used. |
 | **Max characters** | 500–12000 | 2500 | Total size of the whole memory, all calls together. |
 | **Detail of each remembered call** | Summary only / Full conversation | Summary only | What is sent for each call. |

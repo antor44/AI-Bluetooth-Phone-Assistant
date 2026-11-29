@@ -106,6 +106,7 @@ DEFAULT_CALLER_GAIN = float(DEFAULTS["settings"]["caller_gain"])                
 DEFAULT_NOISE_GATE_BASE = int(DEFAULTS["settings"]["noise_gate_base"])             # Default base noise gate (RMS)
 DEFAULT_VAD_START_SENSITIVITY = DEFAULTS["settings"]["vad_start_sensitivity"]  # Default VAD start sensitivity (how easily speech is detected)
 MEMORY_DETAIL_FULL = "full"   # Value of the memory detail setting that sends the conversation of each remembered call instead of only its summary
+DEFAULT_MEMORY_MAX_CALLS = int(DEFAULTS["settings"]["memory_max_calls"])   # Default number of earlier calls remembered (0 = no memory unless a number or category rule sets its own)
 DEFAULT_MEMORY_DETAIL = DEFAULTS["settings"]["memory_detail"]   # Default detail of each remembered call
 DEFAULT_MEMORY_CALL_CHARS = int(DEFAULTS["settings"]["memory_call_chars"])   # Default maximum characters of the conversation of one remembered call
 DEFAULT_VAD_PREFIX_PADDING_MS = int(DEFAULTS["settings"]["vad_prefix_padding_ms"])      # Default VAD prefix padding (ms)
@@ -3101,10 +3102,11 @@ with col3:
         if new_mem_mode != "disabled":
             mm1, mm2, mm3 = st.columns(3)
             with mm1:
-                curr_max_calls = int(get_config("memory_max_calls", "1"))
+                curr_max_calls = int(get_config("memory_max_calls", str(DEFAULT_MEMORY_MAX_CALLS)))
                 new_max_calls = st.number_input(
                     trans.get("memory_max_calls_label", "Calls to remember:"),
-                    min_value=1, max_value=20, value=curr_max_calls, step=1
+                    min_value=0, max_value=20, value=curr_max_calls, step=1,
+                    help=trans.get("memory_max_calls_help", "0 = no memory. A rule of a number or of a category can still set its own number of calls.")
                 )
                 if new_max_calls != curr_max_calls:
                     set_config("memory_max_calls", new_max_calls)
