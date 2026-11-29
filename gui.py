@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 3.6
+Version: 3.7
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -55,7 +55,7 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "3.6"
+APP_VERSION = "3.7"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -105,6 +105,9 @@ DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh insta
 DEFAULT_CALLER_GAIN = float(DEFAULTS["settings"]["caller_gain"])                 # Default caller microphone gain (x)
 DEFAULT_NOISE_GATE_BASE = int(DEFAULTS["settings"]["noise_gate_base"])             # Default base noise gate (RMS)
 DEFAULT_VAD_START_SENSITIVITY = DEFAULTS["settings"]["vad_start_sensitivity"]  # Default VAD start sensitivity (how easily speech is detected)
+MEMORY_DETAIL_FULL = "full"   # Value of the memory detail setting that sends the conversation of each remembered call instead of only its summary
+DEFAULT_MEMORY_DETAIL = DEFAULTS["settings"]["memory_detail"]   # Default detail of each remembered call
+DEFAULT_MEMORY_CALL_CHARS = int(DEFAULTS["settings"]["memory_call_chars"])   # Default maximum characters of the conversation of one remembered call
 DEFAULT_VAD_PREFIX_PADDING_MS = int(DEFAULTS["settings"]["vad_prefix_padding_ms"])      # Default VAD prefix padding (ms)
 DEFAULT_VAD_SILENCE_DURATION_MS = int(DEFAULTS["settings"]["vad_silence_duration_ms"])  # Default VAD silence (ms) before Gemini Live considers that the caller finished speaking
 LANG_DIR = os.path.join(BASE_DIR, "languages")
@@ -1949,8 +1952,9 @@ def contact_greeting_mode_widget(key: str, current_mode: str = "", label_key: st
     )
 
 
-def contact_memory_widgets(key_prefix: str, mem_mode_db: str = "", mem_calls=None, mem_days=None, disabled: bool = False):
-    """Renders the per-number memory controls and returns (mem_mode, mem_calls, mem_days) ready for the database."""
+def contact_memory_widgets(key_prefix: str, mem_mode_db: str = "", mem_calls=None, mem_days=None, disabled: bool = False, limits_follow_mode: bool = False):
+    """Renders the per-number memory controls and returns (mem_mode, mem_calls, mem_days) ready for the database.
+    limits_follow_mode greys out the limits unless "custom" is chosen (only possible outside a form, which does not rerun on each change)."""
     labels = trans.get("ui_contact_memory_opts_labels", {
         "inherit": "Inherit (category / default)",
         "none": "No memory for this number",
@@ -1980,7 +1984,7 @@ def contact_memory_widgets(key_prefix: str, mem_mode_db: str = "", mem_calls=Non
             st.session_state[calls_sync_key] = calls_default
         calls_val = st.number_input(
             trans.get("ui_contact_memory_calls", "Calls to remember:"),
-            min_value=1, max_value=20, step=1, key=calls_key, disabled=disabled
+            min_value=1, max_value=20, step=1, key=calls_key, disabled=disabled or (limits_follow_mode and chosen != "custom")
         )
     with mc2:
         days_default = int(mem_days or 30)
@@ -1991,8 +1995,10 @@ def contact_memory_widgets(key_prefix: str, mem_mode_db: str = "", mem_calls=Non
             st.session_state[days_sync_key] = days_default
         days_val = st.number_input(
             trans.get("ui_contact_memory_days", "Max age (days):"),
-            min_value=1, max_value=365, step=1, key=days_key, disabled=disabled
+            min_value=1, max_value=365, step=1, key=days_key, disabled=disabled or (limits_follow_mode and chosen != "custom")
         )
+    if not limits_follow_mode:
+        st.caption(trans.get("ui_contact_memory_limits_hint", "These limits are only used with Custom limits."))
     if chosen == "custom":
         return "custom", int(calls_val), int(days_val)
     return ("none" if chosen == "none" else ""), None, None
@@ -2608,7 +2614,7 @@ with col2:
                         disabled=spam_filter_on,
                         help=trans.get("ui_form_passthrough_help", "The switchboard does not answer: the call rings on the phone and, when you answer, the audio stays on the phone instead of going through Bluetooth.")
                     )
-                    edit_mem_mode, edit_mem_calls, edit_mem_days = contact_memory_widgets(f"edit_c_{ckey}", c_mem_mode, c_mem_calls, c_mem_days, disabled=spam_filter_on)
+                    edit_mem_mode, edit_mem_calls, edit_mem_days = contact_memory_widgets(f"edit_c_{ckey}", c_mem_mode, c_mem_calls, c_mem_days, disabled=spam_filter_on, limits_follow_mode=True)
                     eb1, eb2 = st.columns(2)
                     with eb1:
                         if st.button(trans.get("ui_btn_update_contact", "💾 Update"), key=f"btn_upd_c_{ckey}", use_container_width=True):
@@ -3118,6 +3124,36 @@ with col3:
                 )
                 if new_max_chars != curr_max_chars:
                     set_config("memory_max_chars", new_max_chars)
+
+            memory_detail_opts = ["summary", MEMORY_DETAIL_FULL]
+            memory_detail_labels = trans.get("memory_detail_labels", {
+                "summary": "Summary only (recommended)",
+                "full": "Full conversation (more detail)"
+            })
+            curr_memory_detail = get_config("memory_detail", DEFAULT_MEMORY_DETAIL)
+            if curr_memory_detail not in memory_detail_opts:
+                curr_memory_detail = DEFAULT_MEMORY_DETAIL
+            new_memory_detail = st.selectbox(
+                trans.get("memory_detail_label", "Detail of each remembered call:"),
+                memory_detail_opts,
+                format_func=lambda x: memory_detail_labels.get(x, x),
+                index=memory_detail_opts.index(curr_memory_detail),
+                help=trans.get("memory_detail_help", "Applies only to the memory of the same phone number: the memory by category and the general one always use summaries.")
+            )
+            if new_memory_detail != curr_memory_detail:
+                set_config("memory_detail", new_memory_detail)
+            if new_memory_detail == MEMORY_DETAIL_FULL:
+                st.warning(trans.get(
+                    "memory_detail_warning",
+                    "⚠️ Sending the full conversations makes the instructions of every call much longer: it can use a lot more of your Gemini quota (or cost more on the paid plan) and slow down limited devices such as an Orange Pi Zero 3. Raise Max characters so that the calls fit."
+                ))
+                curr_call_chars = int(get_config("memory_call_chars", str(DEFAULT_MEMORY_CALL_CHARS)))
+                new_call_chars = st.number_input(
+                    trans.get("memory_call_chars_label", "Max characters per call:"),
+                    min_value=300, max_value=6000, value=curr_call_chars, step=100
+                )
+                if new_call_chars != curr_call_chars:
+                    set_config("memory_call_chars", new_call_chars)
 
         rules_json = get_config("memory_rules", "[]")
         try:

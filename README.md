@@ -1,13 +1,13 @@
 # 📞 AI Bluetooth Phone Assistant & Switchboard
 
-![Version: 3.6](https://img.shields.io/badge/Version-3.6-brightgreen.svg)
+![Version: 3.7](https://img.shields.io/badge/Version-3.7-brightgreen.svg)
 ![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-green.svg)
 ![Linux Only](https://img.shields.io/badge/Platform-Linux-orange.svg)
 
-Author: Antonio R. | Version: 3.6 | License: GPL 3.0
+Author: Antonio R. | Version: 3.7 | License: GPL 3.0
 
-An advanced, real-time AI telephone secretary designed to handle your mobile calls via Bluetooth. Utilizing **Google Gemini 3.8 Live** for conversational AI and optional **whisper.cpp** for hybrid transcription, this system acts as a fully autonomous switchboard: it answers calls, filters SPAM, takes messages in a dedicated inbox, maintains configurable context-aware memory with AI summaries for repeat callers, and provides a sleek Web GUI to manage your communications and server state.
+An advanced, real-time AI telephone secretary designed to handle your mobile calls via Bluetooth. Utilizing **Google Gemini 3.8 Live** for conversational AI and optional extra transcription (online live transcription by Google, a second transcription at the end of the call, or local **whisper.cpp**), this system acts as a fully autonomous switchboard: it answers calls, filters SPAM, takes messages in a dedicated inbox, maintains configurable context-aware memory with AI summaries for repeat callers, and provides a sleek Web GUI to manage your communications and server state.
 
 > ⚠️ **EXPERIMENTAL SOFTWARE — USE AT YOUR OWN RISK**
 > This is an experimental project distributed as-is, without warranty. It may contain bugs, missed-call scenarios, transcription errors, or other untested edge cases. Several advanced features — specifically **real-time SPAM database checking, Whitelist/Blacklist/Wildcard filtering, and Contact-Specific Custom Instructions** — are implemented but have not been thoroughly verified in real-world conditions.
@@ -110,7 +110,7 @@ To overcome these commercial barriers (but not, of course, the legal ones), I ha
 * **📱 Calls left to the phone:** mark a whitelist number (or all calls while the switchboard is paused) and the call stays on your phone with its own audio.
 * **🛡️ SPAM filter mode:** every call stays on your phone, with its own audio, except SPAM, which is hung up. Unknown numbers can stay on the phone too or be answered by the AI. Nothing you configured is erased: the options that do nothing meanwhile are greyed out. It is an extra layer: your phone's own anti-spam (system or third-party app) keeps acting first, in every mode You can turn those phone options off in your phone's settings if you want the switchboard to process every call (see [details](#phone-antispam)).
 * **🤖 Models panel:** the Web GUI shows which Google model does each task, the plan of your key, the requests made today and the free limits, and warns you when a daily limit is reached.
-* **🌐 Multilanguage secretary:** switch it on and she greets in your language and goes on in the language of the caller, only in the languages you allow or, if you leave the list blank, in any (see [Voice & Language Configuration](#voice--language-configuration)). Off, she only speaks the main language.
+* **🌐 Multilanguage secretary:** switch it on and she greets in your language and goes on in the language of the caller, only in the languages you allow or, if you leave the list blank, in any (see [Voice & Language Configuration](#voice--language-configuration)). Off, she only speaks the system language, as before.
 * **👁️ Visible sections:** hide the parts of the Web GUI you do not use. The page loads faster, which you notice most on the phone, and nothing is erased. The audio, echo and voice-detection block starts folded.
 * **🛠️ Web GUI maintenance:** start and stop the switchboard, check a number for SPAM from the call log and update Linux from the panel.
 * **💾 Gentle on SD cards / eMMC:** the switchboard writes to disk as little as possible.
@@ -122,7 +122,7 @@ To overcome these commercial barriers (but not, of course, the legal ones), I ha
 * **🏷️ Custom Tags, Icons & Notes per Contact Rule:** the custom tag (with a color icon) and the note of a contact rule apply to every call of that number or wildcard, past calls included (see [Contact rules, SPAM filtering & call-log labels](#contact-rules)).
 * **📬 Dedicated Caller Messages Inbox:** Stores messages captured via `save_message` with exact date/time, caller name, phone number, and Read/Unread filters.
 * **🎙️ Optional Online Transcription (`gemini-3.5-transcribe-live`):** A second, independent live transcription of the caller, made in parallel by Google. It gets a language hint and a vocabulary (the assistant's name, your name and extra names or terms you enter in the Web GUI), so names and technical words come out better. Only the caller's speech is sent, and if it fails the call is not affected. See [Pricing](#pricing).
-* **🧠 Tiered Call Memory & AI Summaries:** Generates post-call summaries and classifies calls (`PERSONAL`, `WORK`, `PRIORITY`, `SPAM`, `GENERAL`) with a priority memory system (number rule > category rule > default).
+* **🧠 Tiered Call Memory & AI Summaries:** Generates post-call summaries and classifies calls (`PERSONAL`, `WORK`, `PRIORITY`, `SPAM`, `GENERAL`) with a priority memory system (number rule > category rule > default). The secretary only talks about earlier calls when the caller asks, and, when the memory comes from the same phone number, she can tell the caller what was discussed in them. By default only the summaries of the earlier calls are sent; an option in the memory section lets you send the full conversations of the caller's own number instead (with a limit of characters per call). That uses a lot more quota and can slow down limited devices such as an Orange Pi Zero 3.
 * **🎙️ Stereo MP3 Call Recording & Local Monitoring:** Saves synchronized stereo MP3 recordings (Left = Caller, Right = AI) and isolated caller tracks via `lameenc` (WAV fallback). Supports local speaker monitoring with independent volume control while keeping the PC microphone isolated.
 * **🌍 Remote Access (Tor) & Android App:** Optional built-in private Tor onion service with QR pairing and a free Android companion app that polls for new message and call notifications without Google/Firebase push servers.
 
@@ -188,7 +188,7 @@ This codebase interacts at a low level with Linux D-Bus, BlueZ, oFono, PipeWire,
 <br>
 
 > ⚠️ **CRITICAL PERFORMANCE WARNING FOR ARM SBCs (Keep `whisper.cpp` Disabled):**
-> **Transcription Mode** defaults to **"Disabled (Gemini Live only)"** and `install_system_deps.sh` skips compiling `whisper.cpp` unless `--with-whisper` is passed. On ARM single-board computers (such as the Orange Pi Zero 3 or other modest SBCs), **keep local `whisper.cpp` transcription disabled**. Running local Whisper inference on low-power ARM CPUs will saturate all cores at 100%, starving the real-time PipeWire audio threads and **causing the board to freeze or hang even when using the smallest (`tiny` or `base`) models**.
+> **Transcription Mode** defaults to **"Disabled (Gemini Live only)"** and `install_system_deps.sh` skips compiling `whisper.cpp` unless `--with-whisper` is passed. On ARM single-board computers (such as the Orange Pi Zero 3 or other modest SBCs), **keep local `whisper.cpp` transcription disabled**; if you want a better transcript there, the *Online real-time* and *Gemini at end of call* modes run on Google's side and cost the board nothing. Running local Whisper inference on low-power ARM CPUs will saturate all cores at 100%, starving the real-time PipeWire audio threads and **causing the board to freeze or hang even when using the smallest (`tiny` or `base`) models**.
 
 > ⚠️ **Note on Other SBCs & Linux Distributions:**
 > * **Minimal / Stripped-down OS images (e.g., DietPi, Armbian Minimal):** Not recommended. They run as `root` by default (where PipeWire is blocked by `ConditionUser=!root`) and lack `dbus-user-session` and `libpam-systemd`.
@@ -283,7 +283,7 @@ source venv/bin/activate
 pip install google-genai aiohttp curl_cffi streamlit lameenc "protobuf>=5.26.1,<7.0.0"
 ```
 
-#### 4. Installing `whisper.cpp` (Optional on SBCs / Hybrid Transcription for PC)
+#### 4. Installing `whisper.cpp` (Optional, for PCs)
 > ⚠️ **Reminder for SBC users:** On ARM SBCs (like the Orange Pi Zero 3), keep local `whisper.cpp` disabled in the Web GUI settings (`Disabled - Gemini Live only`) as even the smallest Whisper models can cause the board to hang during calls.
 
 1. **Clone and compile:**
@@ -330,7 +330,7 @@ The Web GUI has a **🤖 Models in use** panel (settings column). It shows which
 
 *   **`gemini-3.5-flash-lite`** is fast, understands audio (needed to correct the transcript at the end of the call) and has a paid plan for private use.
 *   **`gemma-4-26b-a4b-it`** has many more free requests per day, but it cannot listen to the recording (no end-of-call correction with Gemini), follows the requested answer format less strictly and **exists only on the free plan**: there is no paid plan to choose, so the free-plan terms always apply (see the next point).
-*   **`gemini-4-hydrogen`** is more powerful and about 5 times more expensive than `gemini-3.5-flash-lite` (see the prices below). It has a free tier and a paid plan. According to Google it accepts audio as input, but AI Studio does not say so and it does not publish its free limits, so check them in AI Studio before relying on it. For the SPAM check and the summaries the recommended model is enough; Hydrogen is there for those who want to try it.
+*   **`gemini-4-hydrogen`** is more powerful and about 5 times more expensive than `gemini-3.5-flash-lite` (see the prices below). It has a free tier and a paid plan. Google does not publish its free limits, so check them in AI Studio before relying on it. For the SPAM check and the summaries the recommended model is enough; Hydrogen is there for those who want to try it.
 *   If you saved a model that is no longer offered, the program uses the recommended one and the panel tells you once.
 
 ### 3. Free Plan vs. Paid Plan — Privacy & Terms of Use
@@ -367,7 +367,7 @@ Google no longer publishes the free limits per model in its documentation: the r
     *   *Text Output:* $21.00 / 1M tokens (~$0.004 per minute).
     *   *About $0.009 per minute of speech sent, according to the public pricing information; check Google's pricing page for the current figures.*
 *   **Text Processing, Summaries & SPAM (`gemini-3.5-flash-lite`):** $0.30 / 1M tokens of input (text or audio) and $2.50 / 1M tokens of output, used silently in the background (usually well under one cent per call). `gemma-4-26b-a4b-it` has no paid plan.
-*   **Text Processing with `gemini-4-hydrogen` (optional):** $1.50 / 1M tokens of input and $7.50 / 1M tokens of output (thinking tokens count as output).
+*   **Text Processing with `gemini-4-hydrogen` (optional):** $1.50 / 1M tokens of input and $7.50 / 1M tokens of output (thinking tokens count as output). On the free tier Google may use what you send to improve its products.
 
 Prices change: check [Google's pricing page](https://ai.google.dev/gemini-api/docs/pricing) for the current figures.
 
@@ -827,7 +827,7 @@ For the audio, echo and voice-detection settings (answer speed, hold mode, trans
 The assistant's voice and language-related settings are configured in each language's `assistant.json` file:
 * **`voice_names`:** Sets the female and male voices used by Gemini Live (by default, `Aoede` for female and `Charon` for male). You can change them to any available prebuilt Gemini voice.
 * **`speech_language_code`:** Defines a language code (BCP-47, such as `es-ES` or `en-US`) that can be used by other parts of the application. **Gemini Live does not use this setting to determine or control the language it speaks.** Leaving it empty (`""`) does not itself enable automatic language detection in Gemini Live.
-* **Multilanguage mode (Web GUI → Identity):** with *Multilanguage: answer in the language of the caller* on, the secretary starts the call in the system language and answers in the language of the caller, with the same voice and name. The box *Allowed languages* decides which ones: with codes such as `en-US, fr-FR` she only switches to those (and keeps the main language for any other); left blank, she speaks any language. With multilanguage mode inactive she only speaks the main language. When it is activated:
+* **Multilanguage mode (Web GUI → Identity):** with *Multilanguage: answer in the language of the caller* on, the secretary starts the call in the system language and answers in the language of the caller, with the same voice and name. The box *Allowed languages* decides which ones: with codes such as `en-US, fr-FR` she only switches to those (and keeps the system language for any other); left blank, she speaks any language. With the mode off nothing changes: she only speaks the system language. When it is on:
     * `speech_language_code` is not sent, so the voice is not tied to one language.
     * The language rules of the prompt that force the system language are replaced, only for that call, by the sentences of `bilingual_overrides` in each language's `assistant.json` (the file itself is not modified), and the text `bilingual_instruction_any` or `bilingual_instruction_listed` is placed at the top of her instructions. If a custom language file no longer contains one of those sentences, the console says so.
     * Live transcription takes the allowed languages as a hint (blank: Google detects it) and Whisper.cpp detects the language by itself. The filter that discarded text in another script is switched off, so callers speaking Arabic, Chinese or Hebrew are transcribed.

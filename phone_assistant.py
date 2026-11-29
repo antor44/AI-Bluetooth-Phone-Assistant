@@ -6,7 +6,7 @@ caller numbers & wildcards, caches SPAM lookups, stores structured caller messag
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 3.6
+Version: 3.7
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -237,7 +237,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY")
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "3.6"
+APP_VERSION = "3.7"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -247,6 +247,9 @@ HANGUP_AUDIO_TAIL_SECONDS = 1.2         # Extra time after the estimated end of 
 DEFAULT_CALLER_GAIN = float(DEFAULTS["settings"]["caller_gain"])                 # Default caller microphone gain (x)
 DEFAULT_NOISE_GATE_BASE = int(DEFAULTS["settings"]["noise_gate_base"])             # Default base noise gate (RMS)
 DEFAULT_VAD_START_SENSITIVITY = DEFAULTS["settings"]["vad_start_sensitivity"]  # Default VAD start sensitivity (how easily speech is detected)
+MEMORY_DETAIL_FULL = "full"   # Value of the memory detail setting that sends the conversation of each remembered call instead of only its summary
+DEFAULT_MEMORY_DETAIL = DEFAULTS["settings"]["memory_detail"]   # Default detail of each remembered call
+DEFAULT_MEMORY_CALL_CHARS = int(DEFAULTS["settings"]["memory_call_chars"])   # Default maximum characters of the conversation of one remembered call
 DEFAULT_VAD_PREFIX_PADDING_MS = int(DEFAULTS["settings"]["vad_prefix_padding_ms"])      # Default VAD prefix padding (ms)
 DEFAULT_VAD_SILENCE_DURATION_MS = int(DEFAULTS["settings"]["vad_silence_duration_ms"])    # Default VAD silence (ms) before Gemini Live considers that the caller finished speaking
 DEFAULT_PLAYBACK_LEAD_SILENCE_MS = int(DEFAULTS["settings"]["playback_lead_silence_ms"])  # Default silence (ms) written before the first model audio so the Bluetooth link does not swallow the first word
@@ -3061,7 +3064,17 @@ class PhoneAssistant:
         finally:
             conn.close()
 
+        # The full conversation is only sent for the history of the caller's own number: category and general memory hold calls of other people
+        full_detail = scope == "number" and get_config("memory_detail", DEFAULT_MEMORY_DETAIL) == MEMORY_DETAIL_FULL
+        try:
+            call_chars = max(300, int(get_config("memory_call_chars", str(DEFAULT_MEMORY_CALL_CHARS))))
+        except ValueError:
+            call_chars = DEFAULT_MEMORY_CALL_CHARS
+        call_chars = min(call_chars, max_chars)
+
         if not rows:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_INFO}[Memory] No previous calls found (scope={scope}, last {max_days} days, up to {max_calls} calls): nothing was added to the instructions.{_R}")
+            self.dbg.log("memory_context", scope=scope, calls_found=0, calls_used=0, chars=0, max_calls=max_calls, max_days=max_days, max_chars=max_chars)
             return ""
 
         entries = []
@@ -3072,7 +3085,13 @@ class PhoneAssistant:
                 continue
 
             cleaned_dialogue = clean_transcript_for_memory(c_trans)
-            if idx == 0 and len(cleaned_dialogue) <= 350 and cleaned_dialogue:
+            if full_detail and cleaned_dialogue:
+                if len(cleaned_dialogue) <= call_chars:
+                    content_body = cleaned_dialogue
+                else:
+                    cut_dialogue = cleaned_dialogue[:call_chars].rstrip() + "..."
+                    content_body = f"{c_sum.strip()}\n{cut_dialogue}" if c_sum and c_sum.strip() else cut_dialogue
+            elif idx == 0 and len(cleaned_dialogue) <= 350 and cleaned_dialogue:
                 content_body = cleaned_dialogue
             elif c_sum and c_sum.strip():
                 content_body = c_sum.strip()
@@ -3092,10 +3111,16 @@ class PhoneAssistant:
             total_chars += len(entry_text)
 
         if not entries:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_INFO}[Memory] {len(rows)} previous call(s) found but none could be used (no readable text or too long for the character limit): nothing was added to the instructions.{_R}")
+            self.dbg.log("memory_context", scope=scope, calls_found=len(rows), calls_used=0, chars=0, max_calls=max_calls, max_days=max_days, max_chars=max_chars)
             return ""
 
+        print(f"{_C_SERVER}[{get_timestamp()}] {ICON_OK}[Memory] {len(entries)} of {len(rows)} previous call(s) added to the instructions ({total_chars} of {max_chars} characters{', full conversations' if full_detail else ''}).{_R}")
+        self.dbg.log("memory_context", scope=scope, calls_found=len(rows), calls_used=len(entries), chars=total_chars, max_calls=max_calls, max_days=max_days, max_chars=max_chars, full_detail=full_detail, call_chars=call_chars)
+
         joined_entries = "\n".join(entries)
-        template = self.assistant_data.get(
+        template_key = "history_injection_number" if scope == "number" else "history_injection"
+        template = self.assistant_data.get(template_key) or self.assistant_data.get(
             "history_injection",
             "\n[PAST HISTORY — READ ONLY IF CALLER EXPLICITLY REFERS TO IT]:\n{last_transcript}"
         )
