@@ -122,6 +122,7 @@
   },
   "memory_global_warning": "⚠️ Aviso: En modo Global, la IA conoce los resúmenes de llamadas recientes (no SPAM) de cualquier número. Un llamante desconocido podría intentar sonsacar datos de otras personas.",
   "memory_max_calls_label": "Llamadas a recordar:",
+  "memory_max_calls_help": "0 = sin memoria. Una regla de un número o de una categoría puede fijar aun así su propio número de llamadas.",
   "memory_max_days_label": "Antigüedad máx. (días):",
   "memory_max_chars_label": "Máximo de caracteres:",
   "memory_detail_label": "Detalle de cada llamada recordada:",
