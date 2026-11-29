@@ -366,8 +366,8 @@ Google no longer publishes the free limits per model in its documentation: the r
     *   *Audio Input:* $3.50 / 1M tokens (~$0.005 per minute of speech sent).
     *   *Text Output:* $21.00 / 1M tokens (~$0.004 per minute).
     *   *About $0.009 per minute of speech sent, according to the public pricing information; check Google's pricing page for the current figures.*
-*   **Text Processing, Summaries & SPAM (`gemini-3.5-flash-lite`):** $0.30 / 1M tokens of input (text or audio) and $2.50 / 1M tokens of output, used silently in the background (usually well under one cent per call). `gemma-4-26b-a4b-it` has no paid plan.
-*   **Text Processing with `gemini-4-hydrogen` (optional):** $1.50 / 1M tokens of input and $7.50 / 1M tokens of output (thinking tokens count as output). On the free tier Google may use what you send to improve its products.
+*   **Text Processing, Summaries & SPAM (`gemini-3.5-flash-lite`):** $0.30 / 1M tokens of input (text or audio) and $2.50 / 1M tokens of output (usually well under one cent per call). `gemma-4-26b-a4b-it` has no paid plan.
+*   **Text Processing with `gemini-4-hydrogen` (optional):** $1.50 / 1M tokens of input and $7.50 / 1M tokens of output (thinking tokens count as output).
 
 Prices change: check [Google's pricing page](https://ai.google.dev/gemini-api/docs/pricing) for the current figures.
 
