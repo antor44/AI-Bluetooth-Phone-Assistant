@@ -38,6 +38,7 @@ An advanced, real-time AI telephone secretary designed to handle your mobile cal
 10. [User Manual](#user-manual)
     * [Bluetooth status & phone battery](#bt-status)
     * [Assistant personality, tuning & languages](#personality-language)
+    * [Call memory, summaries & limits](#call-memory)
     * [Contact rules, SPAM filtering & call-log labels](#contact-rules)
     * [SPAM filter mode](#spam-filter-mode)
     * [SPAM filter mode and your phone's own anti-spam](#phone-antispam)
@@ -122,7 +123,8 @@ To overcome these commercial barriers (but not, of course, the legal ones), I ha
 * **🏷️ Custom Tags, Icons & Notes per Contact Rule:** the custom tag (with a color icon) and the note of a contact rule apply to every call of that number or wildcard, past calls included (see [Contact rules, SPAM filtering & call-log labels](#contact-rules)).
 * **📬 Dedicated Caller Messages Inbox:** Stores messages captured via `save_message` with exact date/time, caller name, phone number, and Read/Unread filters.
 * **🎙️ Optional Online Transcription (`gemini-3.5-transcribe-live`):** A second, independent live transcription of the caller, made in parallel by Google. It gets a language hint and a vocabulary (the assistant's name, your name and extra names or terms you enter in the Web GUI), so names and technical words come out better. Only the caller's speech is sent, and if it fails the call is not affected. See [Pricing](#pricing).
-* **🧠 Tiered Call Memory & AI Summaries:** Generates post-call summaries and classifies calls (`PERSONAL`, `WORK`, `PRIORITY`, `SPAM`, `GENERAL`) with a priority memory system (number rule > category rule > default). The secretary only talks about earlier calls when the caller asks, and, when the memory comes from the same phone number, she can tell the caller what was discussed in them. By default only the summaries of the earlier calls are sent; an option in the memory section lets you send the full conversations of the caller's own number instead (with a limit of characters per call). That uses a lot more quota and can slow down limited devices such as an Orange Pi Zero 3.
+* **📝 AI Summaries & Call Classification:** after every call the AI writes a short summary and classifies the call (`PERSONAL`, `WORK`, `PRIORITY`, `SPAM`, `GENERAL`). Both are shown in the call log.
+* **🧠 Tiered Call Memory:** the secretary can remember earlier calls, with a priority system (number rule > category rule > general). By default she receives the summaries of those calls; optionally, the full conversations of the caller's own number. The memory has limits, and sending full conversations uses a lot more quota and can slow down small devices (see [Call memory, summaries & limits](#call-memory)).
 * **🎙️ Stereo MP3 Call Recording & Local Monitoring:** Saves synchronized stereo MP3 recordings (Left = Caller, Right = AI) and isolated caller tracks via `lameenc` (WAV fallback). Supports local speaker monitoring with independent volume control while keeping the PC microphone isolated.
 * **🌍 Remote Access (Tor) & Android App:** Optional built-in private Tor onion service with QR pairing and a free Android companion app that polls for new message and call notifications without Google/Firebase push servers.
 
@@ -849,6 +851,47 @@ If a caller speaks in Chinese, Japanese, or Korean, the daemon will classify the
 
 ##### 2. Right-to-Left (RTL) Languages (Arabic, Hebrew)
 Although SQLite and the Gemini API natively process UTF-8 encoded Arabic and Hebrew text, most standard Linux terminal emulators and Streamlit layout renderers do not natively support complex bidirectional text mixing. Expect visual alignment issues in live terminal logs and Web GUI logs.
+
+<a id="call-memory"></a>
+### 🧠 Call Memory, Summaries & Limits
+
+**Summary and memory are two different things:**
+
+* **AI summary:** a short text the AI writes after each call, together with its category. It is saved in the call log next to the transcript.
+* **Call memory:** what the secretary is told about earlier calls when a new call starts. It is built from the summaries of those calls (default) or from their conversations (option), always within the limits below. Without memory, every call is new for her.
+
+**When she uses it:** only when the caller asks about earlier calls; she never brings them up on her own. When the memory comes from the caller's own phone number she can tell what was discussed, answering only with what is written. The memory by category and the general one hold calls of other people, so there she stays reserved.
+
+**Where it is set:** in the Web GUI, section *Call Memory & Category Rules*. Each call uses the first level that applies:
+
+1. **Rule of the number** (contact or wildcard): *Inherit*, *No memory for this number* or *Custom limits* (calls and max age; the boxes only count with *Custom limits*).
+2. **Rule of its category:** its own calls, max age and characters (0 = general value).
+3. **Default:** earlier calls of the same number with the general limits.
+
+The *Memory Scope* selector can also limit everything to one level (only categories, only numbers, only global) or switch the memory off. The *global* scope shares summaries of all non-SPAM calls: an unknown caller could try to ask about other callers.
+
+#### Limits
+
+| Setting | Range | Default | What it does |
+| :--- | :--- | :--- | :--- |
+| **Calls to remember** | 1–20 | 1 | Only the most recent calls are used. |
+| **Max age (days)** | 1–365 | 30 | Older calls are never used. |
+| **Max characters** | 500–12000 | 2500 | Total size of the whole memory, all calls together. |
+| **Detail of each remembered call** | Summary only / Full conversation | Summary only | What is sent for each call. |
+| **Max characters per call** | 300–6000 | 1500 | Only with *Full conversation*. |
+
+**What happens when a limit is exceeded:**
+
+* **More calls than allowed, or older than the max age:** the extra and the old ones are left out.
+* **Total characters:** calls are added from the most recent to the oldest. When the next one does not fit, it and all the older ones are left out. This limit never cuts a call in the middle.
+* **Summary only:** each call is sent as its summary. If the most recent call is very short (about 350 characters or less), its conversation is sent whole. A call without summary is sent as the first 450 characters of its conversation.
+* **Full conversation** (only the memory of the same phone number; category and general always use summaries): each call is sent whole if it fits in *Max characters per call*. If it is longer, the summary and the beginning of the conversation are sent, cut at that limit: what was said later in the call is only in the summary. The limit per call never exceeds *Max characters*.
+* Calls still in progress, calls blocked by a rule and calls without text are never remembered.
+
+> ⚠️ **Full conversations cost more.** They make the instructions of every call much longer: they can use a lot more of your Gemini quota (or cost more on the paid plan) and slow down limited devices such as an Orange Pi Zero 3. If you use them, raise *Max characters* so the calls fit (about *calls to remember* × *max characters per call*, plus a little for each call's header and summary).
+
+**Check what was loaded:** at the start of every call the console says how many earlier calls were added to the instructions and how many characters they use, or that none was found. With [debug traces](#debug-traces) the same data is saved in the `memory_context` event.
+
 
 <a id="contact-rules"></a>
 ### 🛡️ Contact Rules, SPAM Filtering & Call-Log Labels
