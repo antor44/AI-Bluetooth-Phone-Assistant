@@ -46,7 +46,7 @@
   "ui_terminal_select": "Terminal de Instalación:",
   "ui_btn_install_whisper_model": "⬇️ Descargar / Cuantizar Modelo",
   "ui_installing_model_wait": "Instalando modelo {model}. Por favor, espere...",
-  "gemini_live_trans_note": "ℹ️ Gemini 3.8 Live ya transcribe las llamadas de forma nativa en tiempo real. Whisper.cpp local es opcional.",
+  "gemini_live_trans_note": "ℹ️ Gemini 3.8 Live ya transcribe las llamadas de forma nativa en tiempo real. La transcripción extra es opcional: los modos online y de Gemini al final de la llamada funcionan en los servidores de Google (más apropiados para placas pequeñas) y Whisper.cpp local es para PC.",
   "whisper_not_installed_info": "whisper-cli no está instalado. Ejecuta './install_system_deps.sh --with-whisper' si deseas soporte local de Whisper.cpp.",
 
   "ui_initial_greeting": "Saludo Inicial (Aviso Legal):",
@@ -65,7 +65,7 @@
   "ui_text_model_notes": {
     "gemini-3.5-flash-lite": "Recomendado. Rápido, entiende audio (puede corregir la transcripción al final de la llamada) y tiene plan de pago para uso privado.",
     "gemma-4-26b-a4b-it": "Muchas más peticiones gratis al día, pero no puede escuchar la grabación (sin corrección al final de la llamada), sigue con menos rigor el formato de respuesta pedido y existe solo en el plan gratuito.",
-    "gemini-4-hydrogen": "Más potente y unas 5 veces más caro. Según Google entiende audio (AI Studio no lo indica) y no se sabe qué límites gratuitos tiene: compruébalo en AI Studio antes de usarlo en el plan gratuito."
+    "gemini-4-hydrogen": "Más potente y unas 5 veces más caro. Google no publica sus límites del plan gratuito: compruébalos en AI Studio antes de usarlo en él."
   },
   "ui_model_free_only_warning": "Este modelo existe solo en el plan gratuito de la API de Gemini: no hay plan de pago que elegir, así que siempre se aplican las condiciones del plan gratuito (ver Privacidad más abajo).",
   "ui_role_live": "Voz de las llamadas",
@@ -124,6 +124,14 @@
   "memory_max_calls_label": "Llamadas a recordar:",
   "memory_max_days_label": "Antigüedad máx. (días):",
   "memory_max_chars_label": "Máximo de caracteres:",
+  "memory_detail_label": "Detalle de cada llamada recordada:",
+  "memory_detail_labels": {
+    "summary": "Solo el resumen (recomendado)",
+    "full": "Conversación completa (más detalle)"
+  },
+  "memory_detail_help": "Solo se aplica a la memoria del mismo número de teléfono: la memoria por categoría y la general usan siempre resúmenes. Si una conversación supera el límite por llamada, se envía el resumen y el principio de la conversación.",
+  "memory_detail_warning": "⚠️ Enviar las conversaciones completas alarga mucho las instrucciones de cada llamada: puede gastar bastante más cuota de Gemini (o costar más en el plan de pago) y ralentizar dispositivos limitados como una Orange Pi Zero 3. Sube el *Máximo de caracteres* para que quepan las llamadas.",
+  "memory_call_chars_label": "Máximo de caracteres por llamada:",
   "add_category_label": "Añadir nueva categoría (ej: Abogados, Familia):",
   "create_category_btn": "➕ Crear Categoría",
   "save_memory_btn": "💾 Guardar Configuración",
@@ -136,6 +144,7 @@
   },
   "ui_contact_memory_calls": "Llamadas a recordar:",
   "ui_contact_memory_days": "Antigüedad máx. (días):",
+  "ui_contact_memory_limits_hint": "Estos límites solo se usan con Límites personalizados.",
   "ui_cat_calls": "Llamadas a recordar (0 = valor general):",
   "ui_cat_chars": "Máximo de caracteres (0 = valor general):",
   "ui_wildcard_help": "Los comodines permiten que una sola regla cubra muchos números. * sustituye cualquier grupo de dígitos y ? sustituye exactamente un dígito. Ejemplo: 626288* bloquea o permite todos los números que empiecen por 626288. Si varias reglas coinciden, gana el número exacto y después el comodín más específico.",
