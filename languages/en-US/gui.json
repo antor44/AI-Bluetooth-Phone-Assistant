@@ -46,7 +46,7 @@
   "ui_terminal_select": "Installer Terminal:",
   "ui_btn_install_whisper_model": "⬇️ Download / Quantize Model",
   "ui_installing_model_wait": "Installing {model} model. Please wait...",
-  "gemini_live_trans_note": "ℹ️ Gemini 3.8 Live already transcribes calls natively in real time. Local Whisper.cpp is optional.",
+  "gemini_live_trans_note": "ℹ️ Gemini 3.8 Live already transcribes calls natively in real time. Extra transcription is optional: the online and end-of-call Gemini modes run on Google's side (better for small boards) and local Whisper.cpp is meant for PCs.",
   "whisper_not_installed_info": "whisper-cli is not installed. Run './install_system_deps.sh --with-whisper' if you want local Whisper.cpp support.",
 
   "ui_initial_greeting": "Initial Greeting (Legal Notice):",
@@ -65,7 +65,7 @@
   "ui_text_model_notes": {
     "gemini-3.5-flash-lite": "Recommended. Fast, understands audio (it can correct the transcript at the end of the call) and has a paid plan for private use.",
     "gemma-4-26b-a4b-it": "Many more free requests per day, but it cannot listen to the recording (no end-of-call correction), follows the requested answer format less strictly and exists only on the free plan.",
-    "gemini-4-hydrogen": "More powerful and about 5 times more expensive. According to Google it understands audio (AI Studio does not say so) and its free limits are unknown: check AI Studio before using it on the free plan."
+    "gemini-4-hydrogen": "More powerful and about 5 times more expensive. Google does not publish its free-plan limits: check AI Studio before using it on the free plan."
   },
   "ui_model_free_only_warning": "This model exists only on the free plan of the Gemini API: there is no paid plan to choose, so the terms of the free plan always apply (see Privacy below).",
   "ui_role_live": "Voice of the calls",
@@ -124,6 +124,14 @@
   "memory_max_calls_label": "Calls to remember:",
   "memory_max_days_label": "Max age (days):",
   "memory_max_chars_label": "Max characters:",
+  "memory_detail_label": "Detail of each remembered call:",
+  "memory_detail_labels": {
+    "summary": "Summary only (recommended)",
+    "full": "Full conversation (more detail)"
+  },
+  "memory_detail_help": "Applies only to the memory of the same phone number: the memory by category and the general one always use summaries. If a conversation is longer than the limit per call, the summary and the beginning of the conversation are sent.",
+  "memory_detail_warning": "⚠️ Sending the full conversations makes the instructions of every call much longer: it can use a lot more of your Gemini quota (or cost more on the paid plan) and slow down limited devices such as an Orange Pi Zero 3. Raise *Max characters* so that the calls fit.",
+  "memory_call_chars_label": "Max characters per call:",
   "add_category_label": "Add new category (e.g., Lawyers, Family):",
   "create_category_btn": "➕ Create Category",
   "save_memory_btn": "💾 Save Configuration",
@@ -136,6 +144,7 @@
   },
   "ui_contact_memory_calls": "Calls to remember:",
   "ui_contact_memory_days": "Max age (days):",
+  "ui_contact_memory_limits_hint": "These limits are only used with Custom limits.",
   "ui_cat_calls": "Calls to remember (0 = general value):",
   "ui_cat_chars": "Max characters (0 = general value):",
   "ui_wildcard_help": "Wildcards let one rule cover many numbers. * replaces any group of digits and ? replaces exactly one digit. Example: 626288* blocks or whitelists every number that starts with 626288. If several rules match, the exact number wins, then the most specific wildcard.",
