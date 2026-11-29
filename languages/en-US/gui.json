@@ -122,6 +122,7 @@
   },
   "memory_global_warning": "⚠️ Warning: In Global mode, the AI knows summaries of recent non-SPAM calls from all numbers. An unknown caller could attempt social engineering to ask about other callers.",
   "memory_max_calls_label": "Calls to remember:",
+  "memory_max_calls_help": "0 = no memory. A rule of a number or of a category can still set its own number of calls.",
   "memory_max_days_label": "Max age (days):",
   "memory_max_chars_label": "Max characters:",
   "memory_detail_label": "Detail of each remembered call:",
