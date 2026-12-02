@@ -1,11 +1,11 @@
 # 📞 AI Bluetooth Phone Assistant & Switchboard
 
-![Version: 3.7](https://img.shields.io/badge/Version-3.7-brightgreen.svg)
+![Version: 3.8](https://img.shields.io/badge/Version-3.8-brightgreen.svg)
 ![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-green.svg)
 ![Linux Only](https://img.shields.io/badge/Platform-Linux-orange.svg)
 
-Author: Antonio R. | Version: 3.7 | License: GPL 3.0
+Author: Antonio R. | Version: 3.8 | License: GPL 3.0
 
 An advanced, real-time AI telephone secretary designed to handle your mobile calls via Bluetooth. Utilizing **Google Gemini 3.8 Live** for conversational AI and optional extra transcription (online live transcription by Google, a second transcription at the end of the call, or local **whisper.cpp**), this system acts as a fully autonomous switchboard: it answers calls, filters SPAM, takes messages in a dedicated inbox, maintains configurable context-aware memory with AI summaries for repeat callers, and provides a sleek Web GUI to manage your communications and server state.
 
@@ -105,13 +105,13 @@ To overcome these commercial barriers (but not, of course, the legal ones), I ha
 
 ### Main Features
 
-* **🗣️ Real-Time Voice AI (`gemini-3.8-live`):** Low-latency bidirectional conversation with configurable voice, accent profile, and VAD/audio tuning from the Web GUI.
+* **🗣️ Real-Time Voice AI (`gemini-3.8-live`):** Low-latency bidirectional conversation with a voice you choose among the 30 voices of Gemini 3.8 Live (see [Choosing the Voice of the Secretary](#voice-choice)), accent profile, and VAD/audio tuning from the Web GUI.
 * **⏱️ Long calls:** the AI conversation is not cut when Google closes its connection after about 10 minutes. No call lasts more than 30 minutes.
 * **👋 Natural greeting:** choose between an exact greeting (for legal notices) and an adaptive one that sounds like a person. The style can be set in general, for each category or for each whitelist number or wildcard.
 * **📱 Calls left to the phone:** mark a whitelist number (or all calls while the switchboard is paused) and the call stays on your phone with its own audio.
 * **🛡️ SPAM filter mode:** every call stays on your phone, with its own audio, except SPAM, which is hung up. Unknown numbers can stay on the phone too or be answered by the AI. Nothing you configured is erased: the options that do nothing meanwhile are greyed out. It is an extra layer: your phone's own anti-spam (system or third-party app) keeps acting first, in every mode You can turn those phone options off in your phone's settings if you want the switchboard to process every call (see [details](#phone-antispam)).
 * **🤖 Models panel:** the Web GUI shows which Google model does each task, the plan of your key, the requests made today and the free limits, and warns you when a daily limit is reached.
-* **🌐 Multilanguage secretary:** switch it on and she greets in your language and goes on in the language of the caller, only in the languages you allow or, if you leave the list blank, in any (see [Voice & Language Configuration](#voice--language-configuration)). Off, she only speaks the system language.
+* **🌐 Multilanguage secretary:** switch it on and she greets in your language and goes on in the language of the caller, only in the languages you allow or, if you leave the list blank, in any (see [Voice & Language Configuration](#voice--language-configuration)). Off, she only speaks the system language, as before.
 * **👁️ Visible sections:** hide the parts of the Web GUI you do not use. The page loads faster, which you notice most on the phone, and nothing is erased. The audio, echo and voice-detection block starts folded.
 * **🛠️ Web GUI maintenance:** start and stop the switchboard, check a number for SPAM from the call log and update Linux from the panel.
 * **💾 Gentle on SD cards / eMMC:** the switchboard writes to disk as little as possible.
@@ -121,7 +121,7 @@ To overcome these commercial barriers (but not, of course, the legal ones), I ha
 * **🔒 Deterministic Security Guardrails (`CallPolicyEngine`):** Prevents premature hangups during holds, protects private owner data (such as surnames), and asks the caller to identify themselves politely (at most twice with the Exact greeting, once with the Adaptive one).
 * **🛡️ Live SPAM Protection & Contact Rules:** Queries online SPAM databases (`curl_cffi`) with SQLite caching, supports exact and wildcard (`626288*`) Whitelist/Blacklist rules, and allows custom AI instructions per contact.
 * **🏷️ Custom Tags, Icons & Notes per Contact Rule:** the custom tag (with a color icon) and the note of a contact rule apply to every call of that number or wildcard, past calls included (see [Contact rules, SPAM filtering & call-log labels](#contact-rules)).
-* **📬 Dedicated Caller Messages Inbox:** Stores messages captured via `save_message` with exact date/time, caller name, phone number, and Read/Unread filters.
+* **📬 Dedicated Caller Messages Inbox:** Stores messages captured via `save_message` with exact date/time, caller name, phone number, Read/Unread filters and a button to mark all the messages as read at once.
 * **🎙️ Optional Online Transcription (`gemini-3.5-transcribe-live`):** A second, independent live transcription of the caller, made in parallel by Google. It gets a language hint and a vocabulary (the assistant's name, your name and extra names or terms you enter in the Web GUI), so names and technical words come out better. Only the caller's speech is sent, and if it fails the call is not affected. See [Pricing](#pricing).
 * **📝 AI Summaries & Call Classification:** after every call the AI writes a short summary and classifies the call (`PERSONAL`, `WORK`, `PRIORITY`, `SPAM`, `GENERAL`). Both are shown in the call log.
 * **🧠 Tiered Call Memory:** the secretary can remember earlier calls, with a priority system (number rule > category rule > general). The memory is off by default (0 calls) until you switch it on. By default she receives the summaries of those calls; optionally, the full conversations of the caller's own number. The memory has limits, and sending full conversations uses a lot more quota and can slow down small devices (see [Call memory, summaries & limits](#call-memory)).
@@ -803,14 +803,14 @@ The battery is read from BlueZ when the phone reports an exact percentage, other
 >
 > **SPAM lookup servers:** ask the AI for the most widely used services, or those with the largest number database, for your country or region, and then test them yourself. A global or country-specific service may not work in another country, even when the base URL is valid.
 
-*   **Language & Accent:** The author is not a native English speaker. The prompts and default interactions were originally heavily tuned for **Spanish** and optimized for a personal assistant role handling specific edge cases. Each language file starts with a **voice and accent profile** and can define an explicit `speech_language_code` (BCP-47, e.g., `es-ES`) for use by other parts of the application. However, Gemini Live does not use this language code to determine the language it speaks. See [Voice & Language Configuration](#voice-language-config) below for further details. Accent drift cannot be fully eliminated with Gemini 3.8 Live; if it persists, try other voices in `voice_names`.
+*   **Language & Accent:** The author is not a native English speaker. The prompts and default interactions were originally heavily tuned for **Spanish** and optimized for a personal assistant role handling specific edge cases. Each language file starts with a **voice and accent profile** and can define an explicit `speech_language_code` (BCP-47, e.g., `es-ES`) for use by other parts of the application. However, Gemini Live does not use this language code to determine the language it speaks. See [Voice & Language Configuration](#voice-language-config) below for further details. Accent drift cannot be fully eliminated with Gemini 3.8 Live; if it persists, try another voice (see [Choosing the Voice of the Secretary](#voice-choice)).
 *   **GUI Personality Changes:** You can radically change the secretary's personality through the GUI (e.g., by modifying its instructions, strictness, or tone), including on a per-phone-number basis. These are initial instructions for the Gemini Live AI, which are added to the default prompts. Keep in mind that significant personality changes may affect the reliability of structural commands. Additional instructions or personality changes may also affect the assistant's reliability and even alter its voice characteristics (e.g., causing it to switch from a female to a male voice). To avoid errors, write clear and concise instructions, avoid contradictory behavioral requirements, and stay away from ambiguous wording and gender-specific terms. Also, avoid describing the caller: their phone number is already available, so there is no need to provide additional information about them. Finally, test your instructions by making a call yourself from another mobile phone. If you are testing instructions configured for a specific phone number, make sure to configure that number with the same instructions first.
 *   **Owner & Assistant Fields:** *Owner type* changes one word of the instructions ("a private / professional / business mobile number of …"). *Activity or situation description* is added to the instructions as it is, so the assistant knows who you are and how to treat callers. *Expected types of calls* is added right after it under its own heading and tells which calls are normal and what to do with each one. *Extra instructions / personality* goes at the very end and weighs the most. Example for a private person: activity *"This is my personal mobile. I work in an office from 8 to 3 and cannot answer then. Take the message and a number to call back."*, expected calls *"Family and friends, couriers, medical appointments, the garage, the bank. Salespeople and surveys: say goodbye politely and give no data."* Example for a small business: activity *"Car repair shop open Monday to Friday, 9 to 2 and 4 to 7. The owner is working and cannot answer. Never give prices over the phone."*, expected calls *"Customers asking for an appointment (note plate, model and problem), customers asking if their car is ready, parts suppliers, insurers. A breakdown on the road is urgent: note it as urgent."* Do not write surnames, addresses or other private data you do not want the assistant to know.
 *   **Category Instructions:** every category (Doctors, Lawyers, Mechanic/Dentist, Couriers…) has an editable *instructions* text. The texts of all categories are **always** added to the assistant's instructions when a call starts; the keywords of a category do not decide that (they still extend the attention time and choose the memory). You can write `{boss_name}` and `{assistant_name}` in them. The default **Couriers** category carries the rule that the assistant says the owner is not available and never allows leaving the package with a neighbour. To allow it (with a neighbour or at a known nearby shop), edit that text. The workshop/business rule is in the *Mechanic/Dentist* category. *Load Defaults* restores the default texts.
 *   **Localization:** Duplicate the `en-US` or `es-ES` folder inside the `languages` directory and translate the text values of its three files (`assistant.json`, `gui.json` and `spam.json`). **Do not change the keys**, and keep every `{placeholder}` (such as `{boss_name}`, `{category_rules}` or `{identification_rule}`) exactly as it is. Always copy **all** the keys of the English or Spanish files: missing keys can cause incomplete texts or unexpected behavior. For a new language also adapt:
     * `assistant.json`: the voice and accent profile at the top of `system_instruction`, `speech_language_code`, `voice_names` and the word lists inside `words` (for example `cut_words`, `goodbye_veto_words`, `goodbye_meta_words`, `assistant_placeholder_phrases`). `greeting_farewell_words` holds the expressions that are both a greeting and a farewell (such as “buenas noches” or “good night”): they count as a farewell only after the assistant's greeting and when the sentence does not go on with a question, so a greeting is never taken for a goodbye. The keys of `owner_type_mappings` and `role_mappings` must be the same words as `owner_types` and `gender_types` in `gui.json` (the first gender is the female one).
     * `spam.json`: `home_country_code` and `home_national_length` (numbering plan of your country) and `providers`, the SPAM lookup URLs, which accept the placeholders `{number}`, `{national}` (number without country code) and `{e164}` (full international number).
-    * `gui.json`: in `ui_text_model_notes` the keys are model names taken from `defaults.json` (translate only the sentences). `defaults.json` itself is not translated and is shared by every language.
+    * `gui.json`: in `ui_text_model_notes` the keys are model names taken from `defaults.json` (translate only the sentences). In `voice_tones` and `voice_pitches` the keys are the English tone and pitch words of the voice list in `defaults.json` (translate only the values; a word left out is shown in English). `default_assistant_names` holds the default name of the secretary for each gender (`female` and `male`). `defaults.json` itself is not translated and is shared by every language.
 *   **Known limits with other languages:** (1) The noise filter of the daemon (`is_valid_text`) discards text written in Chinese, Japanese or Korean characters as if it were Bluetooth static, so a caller speaking those languages gets no answer. (2) Arabic and Hebrew (right to left) are stored and processed correctly, but many Linux terminals and the Web GUI logs can show mixed text misaligned.
 
 #### Recommended Operating Profile
@@ -826,8 +826,8 @@ For the audio, echo and voice-detection settings (answer speed, hold mode, trans
 
 <a id="voice-language-config"></a>
 #### Voice & Language Configuration
-The assistant's voice and language-related settings are configured in each language's `assistant.json` file:
-* **`voice_names`:** Sets the female and male voices used by Gemini Live (by default, `Aoede` for female and `Charon` for male). You can change them to any available prebuilt Gemini voice.
+The voice of the secretary is chosen in the Web GUI (see [Choosing the Voice of the Secretary](#voice-choice)). The language-related settings are configured in each language's `assistant.json` file:
+* **`voice_names`:** Sets the female and male voices used by Gemini Live when the Web GUI menu *Assistant voice* is on *Voice of the gender* (by default, `Aoede` for female and `Charon` for male). You can change them to any voice of that gender in the lists of [Choosing the Voice of the Secretary](#voice-choice).
 * **`speech_language_code`:** Defines a language code (BCP-47, such as `es-ES` or `en-US`) that can be used by other parts of the application. **Gemini Live does not use this setting to determine or control the language it speaks.** Leaving it empty (`""`) does not itself enable automatic language detection in Gemini Live.
 * **Multilanguage mode (Web GUI → Identity):** with *Multilanguage: answer in the language of the caller* on, the secretary starts the call in the system language and answers in the language of the caller, with the same voice and name. The box *Allowed languages* decides which ones: with codes such as `en-US, fr-FR` she only switches to those (and keeps the system language for any other); left blank, she speaks any language. With the mode off nothing changes: she only speaks the system language. When it is on:
     * `speech_language_code` is not sent, so the voice is not tied to one language.
@@ -836,6 +836,64 @@ The assistant's voice and language-related settings are configured in each langu
     * The word lists used to recognise goodbyes, waits and the caller's replies (the `words` section of `assistant.json`) are also merged from the allowed languages, taking each one from its own language folder (all the installed languages if the box is blank); nothing is added to the main language file. The `foreign_noise` list is not used in this mode, because a word in another language is real speech then. Texts of the system (such as *Call successfully finished*) stay in the system language. A language without folder relies on Gemini's own hang-up decision and on the text model's vote.
     * The summaries, the SPAM analysis and the messages saved for you stay in the system language.
 * **Known Gemini 3.8 Live voice limitation:** The accent and pitch/tone of the voice may occasionally drift during a call. This is a known limitation of the **Gemini 3.8 Live** model itself and is especially noticeable with the **female voice in Spanish**.
+
+<a id="voice-choice"></a>
+#### Choosing the Voice of the Secretary
+
+In the Web GUI, **Identity** section, under *Assistant gender*, there is the menu **Assistant voice**. It lets you pick the voice the secretary uses on the phone among the prebuilt voices of Gemini 3.8 Live.
+
+* **Only the voices of the gender you chose:** with *Assistant gender* on female the menu lists the 13 female voices, and on male the 17 male voices. The first option, **Voice of the gender**, is what you had until now: the female or male voice defined for your language in `voice_names` (the menu shows its name, for example *Voice of the gender (Aoede)*). Each voice is followed, in brackets, by its tone and its pitch, for example *Kore (firm, middle pitch)*. The complete lists are in the tables below.
+* **Nothing changes until you pick one:** a new installation and every update start on *Voice of the gender*.
+* **One voice for each gender and each language:** the voice you pick is saved in the database for that gender in that language, so the female and the male secretary can each have a different voice, and every language has its own. When you change the gender, or the system language, the voice saved for that gender in that language is loaded again (or *Voice of the gender* if you never picked one). The voice is the same for every call (not per number or per category). It applies from the next call: the call in progress keeps its voice, and you do not need to restart the switchboard. To go back to the previous behaviour, choose *Voice of the gender* again.
+* **Test voice:** the button *Test voice* under the menu makes the selected voice say the general initial greeting written in the Web GUI (the default greeting if it is empty), with the accent of the language and the same Gemini Live model of the calls, and plays it in the browser. Each test is a short request that uses a little quota (it appears in the Models panel) and needs the Gemini API key in the environment of the Web GUI, like the other AI functions. The test always says the greeting word for word, so it is a good way to compare voices, but it is not a whole call: the real conversation also has the instructions and the accent profile of the secretary.
+* **If you change the gender:** the menu shows the voices of the new gender and loads the voice saved for it. The name changes too (see below), and under the menu there is a reminder to review the initial greeting. The secretary has the same gender and the same voice during the whole call: they are read when the call starts, so the language the caller speaks never changes them. The only thing saved per language is the gender of the system language: if you switch the system language in the Web GUI and that language has the other gender saved, the secretary uses the voice of that gender and the console shows a warning.
+* **One name for each gender:** when you change *Assistant gender* the name of the secretary changes to the one you saved for that gender. The name you had typed for the gender you leave is kept, so going back brings it back. If you never typed a name for that gender, the default name of the language is used (`default_assistant_names` in the `gui.json` of each language). *Load Defaults*, in the language change window, also forgets the names and the voices saved for each gender.
+* **Check the initial greeting after changing the gender:** the greeting is not changed automatically. If it talks about "the secretary" or uses words of the previous gender, edit it in *Exact Initial Greeting*; the Web GUI shows a warning about it under the gender menu.
+* **Where the lists come from:** Google publishes the 30 voices with a female or male label and one word for the tone ([Gemini text-to-speech voices](https://firebase.google.com/docs/ai-logic/generate-speech)). The author listened to all of them in Gemini 3.8 Live, and the lists below follow what is heard. They agree with Google's labels except for **Pulcherrima**, which Google labels female and is heard as male. The tone word is Google's, and in several voices it does not match what is heard. The pitch (lower, lower-middle, middle or higher) comes from a table published by a third party that could not be tied to a Google document, so take it only as a guide.
+* **The result changes from one voice to another:** the accent, the drift of the voice described above and the tendency to interrupt the caller are not the same in every voice, and they also depend on the language. Test each voice by calling from another phone before relying on it. If a voice drifts or interrupts, try another one or go back to *Voice of the gender*.
+* **Which voice was used:** at the start of every call the console prints a `[Voice]` line with the voice and whether it was picked in the Web GUI or comes from the gender.
+* **If a saved voice is not valid:** when it is no longer in the list, or it belongs to the other gender, the secretary uses the voice of the gender and the console shows a warning.
+* **If Google adds voices or you disagree with a label:** the list is not inside the program: it is in `defaults.json`, section `voices`, key `options`. Each entry has `id` (the exact name Google gives), `gender` (`female` or `male`, the same words as in `voice_names`), `tone` and `pitch`. Change `gender` to list a voice under the other gender; an entry without `gender` is listed for both. To show the tone and pitch words in your language, add them to `voice_tones` and `voice_pitches` in the `gui.json` of that language; without them the English word is shown. The classification was made on 2026-11-30.
+
+**Female voices (13)**
+
+| Voice | Tone | Pitch |
+|---|---|---|
+| Achernar | Soft | Higher |
+| Aoede | Breezy | Middle |
+| Autonoe | Bright | Middle |
+| Callirrhoe | Easy-going | Middle |
+| Despina | Smooth | Middle |
+| Erinome | Clear | Middle |
+| Gacrux | Mature | Middle |
+| Kore | Firm | Middle |
+| Laomedeia | Upbeat | Higher |
+| Leda | Youthful | Higher |
+| Sulafat | Warm | Middle |
+| Vindemiatrix | Gentle | Middle |
+| Zephyr | Bright | Higher |
+
+**Male voices (17)**
+
+| Voice | Tone | Pitch |
+|---|---|---|
+| Achird | Friendly | Lower middle |
+| Algenib | Gravelly | Lower |
+| Algieba | Smooth | Lower |
+| Alnilam | Firm | Lower middle |
+| Charon | Informative | Lower |
+| Enceladus | Breathy | Lower |
+| Fenrir | Excitable | Lower middle |
+| Iapetus | Clear | Lower middle |
+| Orus | Firm | Lower middle |
+| Puck | Upbeat | Middle |
+| Pulcherrima | Forward | Middle |
+| Rasalgethi | Informative | Middle |
+| Sadachbia | Lively | Lower |
+| Sadaltager | Knowledgeable | Middle |
+| Schedar | Even | Lower middle |
+| Umbriel | Easy-going | Lower middle |
+| Zubenelgenubi | Casual | Lower middle |
 
 #### Multi-Language Compatibility & Script Limitations
 
@@ -1182,7 +1240,7 @@ No setting can restore what never arrived: a call from a quiet place with good s
 ├── phone_assistant.py          # Main daemon (handles HFP, D-Bus, and Gemini 3.8 Live)
 ├── my_gui.sh                   # Main GUI Launcher Script (Desktop and Headless/LAN aware)
 ├── gui.py                      # Web Control Panel (Streamlit GUI interface)
-├── defaults.json               # Initial values of the settings (shared by the daemon and the Web GUI) and the Google models used, with their reference limits and prices
+├── defaults.json               # Initial values of the settings (shared by the daemon and the Web GUI), the list of Gemini Live voices and the Google models used, with their reference limits and prices
 ├── install_system_deps.sh      # Automated system & Python dependency installer (--with-whisper optional)
 ├── switchboard.db              # SQLite Database (Auto-generated & migrated on launch)
 ├── requirements.txt            # Python package dependencies

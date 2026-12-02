@@ -6,7 +6,7 @@ caller numbers & wildcards, caches SPAM lookups, stores structured caller messag
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 3.7
+Version: 3.8
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -229,15 +229,23 @@ SPAM_SCORE_THRESHOLD = 65           # Risk score from which a call is tagged as 
 # Texts saved in the call log that the Web GUI also recognizes (gui.py keeps a copy of both constants: keep them in sync).
 BLOCKED_SUMMARY_PREFIX = "Blocked by rule"                          # Summary of a call rejected by a Blacklist rule
 UNANSWERED_CALL_MARKER = "Call ended by caller before answering."   # Transcript of a call the caller ended before it was answered
+# Prebuilt Gemini Live voices (defaults.json): the Web GUI lists them and the voice picked there is used for every call.
+VOICES_CATALOG = DEFAULTS.get("voices", {})
+VOICE_FROM_GENDER = ""                                          # Value of the voice setting that means "use the voice of the assistant gender"
+ASSISTANT_VOICE_BY_GENDER_PREFIX = "assistant_voice_"           # Voice saved in the Web GUI for each gender and language: prefix + gender key (female or male)
+VOICE_SOURCE_CHOSEN = "chosen"                                  # The voice was picked in the Web GUI
+VOICE_SOURCE_GENDER = "gender"                                  # The voice of the assistant gender (voice_names of the language file) is used
+VOICE_SOURCE_GENDER_UNKNOWN_CHOICE = "gender_unknown_choice"    # The saved voice is not in the catalog: the voice of the gender is used
+VOICE_SOURCE_GENDER_MISMATCH = "gender_mismatch"                # The saved voice belongs to the other gender: the voice of the gender is used
 # Fallback prebuilt voices, used only when the language file does not define "voice_names".
-DEFAULT_VOICE_FEMALE = "Aoede"
-DEFAULT_VOICE_MALE = "Charon"
+DEFAULT_VOICE_FEMALE = str(VOICES_CATALOG.get("fallback", {}).get("female", ""))
+DEFAULT_VOICE_MALE = str(VOICES_CATALOG.get("fallback", {}).get("male", ""))
 API_KEY = os.environ.get("GEMINI_API_KEY")
 
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "3.7"
+APP_VERSION = "3.8"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -1162,7 +1170,8 @@ def get_config(key: str, default_value: str) -> str:
             "boss_name", "assistant_name", "assistant_gender", "owner_type",
             "priority_keywords", "memory_rules", "business_description",
             "expected_calls", "initial_greeting", "extra_prompt", "text_model",
-            "spam_providers"
+            "spam_providers",
+            "assistant_voice_female", "assistant_voice_male"   # ASSISTANT_VOICE_BY_GENDER_PREFIX + gender key
         ]
         if key in localized_keys:
             res = conn.execute("SELECT value FROM settings WHERE key=?", (f"{current_lang}_{key}",)).fetchone()
@@ -2340,6 +2349,23 @@ def is_female_gender(gender_value: str, gui_data: dict) -> bool:
     if gender_value in gender_types:
         return gender_types.index(gender_value) == 0
     return str(gender_value).lower().startswith(("fem", "fém"))
+
+
+def resolve_voice_name(chosen_voice: str, voice_names: dict, is_female: bool) -> Tuple[str, str]:
+    """Voice sent to Gemini Live and where it comes from. The voice picked in the Web GUI is used when it is in the catalog of
+    defaults.json and belongs to the assistant gender (a voice without gender fits both); otherwise (nothing picked, a voice that is
+    no longer listed, or a voice of the other gender) the voice of the assistant gender."""
+    gender_key = "female" if is_female else "male"
+    gender_voice = voice_names.get(gender_key) or (DEFAULT_VOICE_FEMALE if is_female else DEFAULT_VOICE_MALE)
+    chosen_voice = str(chosen_voice or "").strip()
+    if chosen_voice == VOICE_FROM_GENDER:
+        return gender_voice, VOICE_SOURCE_GENDER
+    for option in VOICES_CATALOG.get("options", []):
+        if isinstance(option, dict) and str(option.get("id", "")) == chosen_voice:
+            if str(option.get("gender", "")) in ("", gender_key):
+                return chosen_voice, VOICE_SOURCE_CHOSEN
+            return gender_voice, VOICE_SOURCE_GENDER_MISMATCH
+    return gender_voice, VOICE_SOURCE_GENDER_UNKNOWN_CHOICE
 
 
 def pick_role_text(role_map: dict, is_female: bool, default: str) -> str:
@@ -6023,12 +6049,16 @@ class PhoneAssistant:
         )
 
         is_female_voice = is_female_gender(self.assistant_gender, self.gui_data)
-        voice_names = self.assistant_data.get("voice_names", {})
-        voice_name = voice_names.get("female" if is_female_voice else "male") or (
-            DEFAULT_VOICE_FEMALE if is_female_voice else DEFAULT_VOICE_MALE
-        )
+        chosen_voice = get_config(f"{ASSISTANT_VOICE_BY_GENDER_PREFIX}{'female' if is_female_voice else 'male'}", VOICE_FROM_GENDER)   # Voice saved in the Web GUI for this gender and language
+        voice_name, voice_source = resolve_voice_name(chosen_voice, self.assistant_data.get("voice_names", {}), is_female_voice)
+        if voice_source == VOICE_SOURCE_GENDER_UNKNOWN_CHOICE:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Voice] The voice '{chosen_voice}' saved in the Web GUI is not in the voices list of defaults.json: using the voice of the assistant gender.{_R}")
+        elif voice_source == VOICE_SOURCE_GENDER_MISMATCH:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Voice] The voice '{chosen_voice}' saved in the Web GUI belongs to the other gender than the assistant gender: using the voice of the assistant gender.{_R}")
+        voice_origin = "picked in the Web GUI" if voice_source == VOICE_SOURCE_CHOSEN else "voice of the assistant gender"
+        print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Voice] {voice_name} ({voice_origin}){_R}")
         voice_config = types.VoiceConfig(
-            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name or None)
         )
         # Optional explicit speech language (BCP-47) from the language file; empty disables it.
         speech_lang_code = str(self.assistant_data.get("speech_language_code", "")).strip()
@@ -6064,7 +6094,7 @@ class PhoneAssistant:
         self._live_config = config
 
         self.dbg.log(
-            "live_config", app_version=APP_VERSION, model=MODEL_LIVE, voice=voice_name, language=self.current_lang,
+            "live_config", app_version=APP_VERSION, model=MODEL_LIVE, voice=voice_name, voice_source=voice_source, language=self.current_lang,
             speech_language_code_sent=speech_lang_code or None,
             vad={"start": self.vad_start_sens, "end": self.vad_end_sens, "prefix_ms": self.vad_prefix_padding_ms, "silence_ms": self.vad_silence_duration_ms},
             caller_gain=self.caller_gain, noise_gate_base=self.noise_gate_base, gate_hangover_chunks=self.mic_gate_hangover_chunks,

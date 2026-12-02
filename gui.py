@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 3.7
+Version: 3.8
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -42,6 +42,9 @@ import shutil
 import subprocess
 import urllib.request
 import urllib.parse
+import asyncio
+import io
+import wave
 from typing import List, Tuple, Dict, Any, Optional
 from google import genai
 from google.genai import types
@@ -55,7 +58,7 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "3.7"
+APP_VERSION = "3.8"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -121,6 +124,21 @@ SAFETY_CATEGORIES_OFF = ("HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_HARASSMENT"
 
 
 MODEL_CATALOG = DEFAULTS["models"]
+VOICES_CATALOG = DEFAULTS.get("voices", {})   # Prebuilt Gemini Live voices the assistant voice menu offers
+VOICE_FROM_GENDER = ""                        # Value of the voice setting that means "use the voice of the assistant gender"
+GENDER_KEYS = ("female", "male")              # Gender keys, the same words as voice_names and the voices catalog
+ASSISTANT_NAME_BY_GENDER_PREFIX = "assistant_name_"   # Setting that keeps the name of the assistant for each gender: prefix + gender key
+ASSISTANT_VOICE_BY_GENDER_PREFIX = "assistant_voice_" # Setting that keeps the voice of the assistant for each gender: prefix + gender key (each language has its own)
+VOICE_TEST_TIMEOUT_SECONDS = 30               # Maximum wait for the voice test of the Web GUI
+VOICE_TEST_SAMPLE_RATE = 24000                # Gemini Live output: 24 kHz, 16-bit, mono PCM
+VOICE_TEST_SAMPLE_WIDTH_BYTES = 2
+VOICE_TEST_NO_KEY = "no_key"                  # Kinds of voice test failure; any other value is an error text
+VOICE_TEST_NO_AUDIO = "no_audio"
+
+
+def gender_key_from_label(gender_label: str, gender_labels: List[str]) -> str:
+    """Gender key (female or male) of a localized gender label; the first gender of gender_types is the female one."""
+    return "female" if gender_label not in gender_labels or gender_labels.index(gender_label) == 0 else "male"
 
 
 def model_info(model_id: str) -> Dict[str, Any]:
@@ -1022,7 +1040,9 @@ LOCALIZED_KEYS = [
     "boss_name", "assistant_name", "assistant_gender", "owner_type",
     "priority_keywords", "memory_rules", "business_description",
     "expected_calls", "initial_greeting", "extra_prompt", "text_model",
-    "spam_providers"
+    "spam_providers",
+    "assistant_name_female", "assistant_name_male",   # The name saved for each gender (ASSISTANT_NAME_BY_GENDER_PREFIX + gender key)
+    "assistant_voice_female", "assistant_voice_male"   # The voice saved for each gender (ASSISTANT_VOICE_BY_GENDER_PREFIX + gender key)
 ]
 
 
@@ -1559,6 +1579,75 @@ def get_available_languages() -> List[str]:
     return sorted([d for d in os.listdir(LANG_DIR) if os.path.isdir(os.path.join(LANG_DIR, d))])
 
 
+def pcm_to_wav_bytes(pcm_audio: bytes) -> bytes:
+    """Wraps the raw output of Gemini Live (24 kHz, 16-bit, mono PCM) in a WAV container that the browser can play."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(VOICE_TEST_SAMPLE_WIDTH_BYTES)
+        wav_file.setframerate(VOICE_TEST_SAMPLE_RATE)
+        wav_file.writeframes(pcm_audio)
+    return buffer.getvalue()
+
+
+async def collect_live_voice_audio(api_key: str, model_id: str, speech_config: Any, prompt_text: str) -> bytes:
+    """Opens a short Gemini Live session with the given voice, asks it to say prompt_text and returns the raw audio of that turn."""
+    client = genai.Client(api_key=api_key)
+    config = types.LiveConnectConfig(response_modalities=["AUDIO"], speech_config=speech_config)
+    pcm_audio = bytearray()
+    async with client.aio.live.connect(model=model_id, config=config) as session:
+        await session.send_realtime_input(text=prompt_text)
+        async for message in session.receive():
+            server_content = getattr(message, "server_content", None)
+            if server_content is None:
+                continue
+            model_turn = getattr(server_content, "model_turn", None)
+            for part in (getattr(model_turn, "parts", None) or []):
+                inline_data = getattr(part, "inline_data", None)
+                if inline_data and isinstance(getattr(inline_data, "data", None), bytes):
+                    pcm_audio.extend(inline_data.data)
+            if getattr(server_content, "turn_complete", False):
+                break
+    return bytes(pcm_audio)
+
+
+def synthesize_voice_preview(phrase: str, voice_name: str, speech_language_code: str, prompt_template: str) -> Tuple[Optional[bytes], str]:
+    """Says the phrase with a Gemini Live voice (the same model of the calls). Returns (WAV audio, "") or (None, VOICE_TEST_NO_KEY,
+    VOICE_TEST_NO_AUDIO or the text of the error)."""
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        return None, VOICE_TEST_NO_KEY
+    template = prompt_template or "[SYSTEM: Say EXACTLY this phrase, word by word, without adding anything else: '{phrase}']"
+    try:
+        prompt_text = template.format(phrase=phrase)
+    except (KeyError, ValueError, IndexError):
+        prompt_text = template.replace("{phrase}", phrase)
+    voice_config = types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name or None))
+    speech_config = None
+    if speech_language_code:   # The accent of the language file, as in the calls
+        try:
+            speech_config = types.SpeechConfig(voice_config=voice_config, language_code=speech_language_code)
+        except Exception:
+            speech_config = None
+    if speech_config is None:
+        speech_config = types.SpeechConfig(voice_config=voice_config)
+    live_model_id = MODEL_CATALOG["live"]["model"]
+    count_model_request(live_model_id)
+    event_loop = asyncio.new_event_loop()
+    try:
+        pcm_audio = event_loop.run_until_complete(asyncio.wait_for(
+            collect_live_voice_audio(api_key, live_model_id, speech_config, prompt_text), timeout=VOICE_TEST_TIMEOUT_SECONDS))
+    except Exception as request_error:
+        record_quota_error(live_model_id, request_error)
+        return None, describe_model_error(request_error)
+    finally:
+        event_loop.run_until_complete(event_loop.shutdown_asyncgens())   # Closes the stream of the session that was left when the turn ended
+        event_loop.close()
+    if not pcm_audio:
+        return None, VOICE_TEST_NO_AUDIO
+    return pcm_to_wav_bytes(pcm_audio), ""
+
+
 def load_language_data(lang_code: str, file_name: str = "gui.json") -> Dict[str, Any]:
     path = os.path.join(LANG_DIR, lang_code, file_name)
     if os.path.exists(path):
@@ -1586,6 +1675,9 @@ def apply_language_defaults(lang_code: str) -> None:
     default_greeting = gui_data.get("default_legal_warning", "")
     if default_greeting:
         conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (f"{lang_code}_initial_greeting", default_greeting))
+    for gender_key in GENDER_KEYS:   # The name and the voice saved for each gender go back to the default ones
+        for per_gender_prefix in (ASSISTANT_NAME_BY_GENDER_PREFIX, ASSISTANT_VOICE_BY_GENDER_PREFIX):
+            conn.execute("DELETE FROM settings WHERE key=?", (f"{lang_code}_{per_gender_prefix}{gender_key}",))
     default_providers = spam_data.get("providers", [])
     conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (f"{lang_code}_spam_providers", json.dumps(default_providers, ensure_ascii=False)))
     conn.execute("DELETE FROM settings WHERE key='spam_providers'")
@@ -2515,6 +2607,13 @@ with col2:
                 "chk_unread_msgs",
                 False
             )
+
+            if unread_count > 0 and st.button(trans.get("ui_btn_mark_all_read", "✓ Mark all as read"), key="msg_mark_all_read", use_container_width=True):
+                conn_m = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+                conn_m.execute("UPDATE messages SET is_read=1 WHERE is_read=0")
+                conn_m.commit()
+                conn_m.close()
+                st.rerun()
 
             filtered_msgs = [m for m in messages_rows if (not show_unread_only or m[7] == 0)]
             if filtered_msgs:
@@ -3530,10 +3629,78 @@ with col3:
         current_gender = get_config("assistant_gender", "female")
         gender_opts = trans.get("gender_types", ["female", "male"])
         idx_gender = gender_opts.index(current_gender) if current_gender in gender_opts else 0
-        new_gender = st.selectbox(trans.get("assistant_gender_label", "Voice:"), gender_opts, index=idx_gender)
+        new_gender = st.selectbox(trans.get("assistant_gender_label", "Gender:"), gender_opts, index=idx_gender)
         if new_gender != current_gender:
+            old_gender_key = gender_key_from_label(current_gender, gender_opts)
+            new_gender_key = gender_key_from_label(new_gender, gender_opts)
             set_config("assistant_gender", new_gender)
+            # Each gender keeps its own name: the name of the gender being left is saved, and the new gender gets the name saved for it
+            # or, when there is none, the default name of the language
+            set_config(f"{ASSISTANT_NAME_BY_GENDER_PREFIX}{old_gender_key}", current_assistant_name)
+            new_gender_name = (
+                get_config(f"{ASSISTANT_NAME_BY_GENDER_PREFIX}{new_gender_key}", "").strip()
+                or str(trans.get("default_assistant_names", {}).get(new_gender_key, "")).strip()
+                or str(trans.get("defaults", {}).get("assistant_name", "")).strip()
+                or current_assistant_name
+            )
+            set_config("assistant_name", new_gender_name)
             st.rerun()
+        st.caption(trans.get("assistant_gender_warning", "⚠️ When you change the gender, the name and the voice change to the ones saved for that gender (or to the default ones if you did not set any). Also review the initial greeting: if it mentions the secretary or uses words of the previous gender, it may need editing."))
+
+        voice_catalog_options = [option for option in VOICES_CATALOG.get("options", []) if isinstance(option, dict) and option.get("id")]
+        if voice_catalog_options:
+            gender_voice_key = gender_key_from_label(new_gender, gender_opts)
+            voice_details_by_id = {
+                str(option["id"]): (str(option.get("tone", "")), str(option.get("pitch", "")))
+                for option in voice_catalog_options if str(option.get("gender", "")) in ("", gender_voice_key)   # Only the voices of the selected gender
+            }
+            voice_tone_names = trans.get("voice_tones", {})
+            voice_pitch_names = trans.get("voice_pitches", {})
+            gender_voice_name = load_language_data(current_lang, "assistant.json").get("voice_names", {}).get(gender_voice_key) or VOICES_CATALOG.get("fallback", {}).get(gender_voice_key, "")
+            voice_select_opts = [VOICE_FROM_GENDER] + list(voice_details_by_id)
+
+            def format_voice_option(voice_id: str) -> str:
+                if voice_id == VOICE_FROM_GENDER:
+                    return trans.get("assistant_voice_default_option", "Voice of the gender ({voice})").replace("{voice}", gender_voice_name)
+                tone, pitch = voice_details_by_id[voice_id]
+                details = [voice_tone_names.get(tone, tone), voice_pitch_names.get(pitch, pitch)]
+                details_text = trans.get("assistant_voice_details_separator", ", ").join(detail for detail in details if detail)
+                if not details_text:
+                    return voice_id
+                return trans.get("assistant_voice_option_format", "{voice} ({details})").replace("{voice}", voice_id).replace("{details}", details_text)
+
+            voice_setting_key = f"{ASSISTANT_VOICE_BY_GENDER_PREFIX}{gender_voice_key}"   # Each gender keeps its own voice in each language
+            current_voice = get_config(voice_setting_key, VOICE_FROM_GENDER)
+            if current_voice not in voice_select_opts:
+                current_voice = VOICE_FROM_GENDER
+            new_voice = st.selectbox(
+                trans.get("assistant_voice_label", "Voice:"), voice_select_opts,
+                index=voice_select_opts.index(current_voice), format_func=format_voice_option,
+                help=trans.get("assistant_voice_help", "Pick one of the Gemini Live voices of the selected gender. Each gender keeps its own voice in each language, and Voice of the gender uses the female or male voice defined for each language. The change applies from the next call.")
+            )
+            if new_voice != current_voice:
+                set_config(voice_setting_key, new_voice)
+            if st.button(trans.get("assistant_voice_test_button", "🔊 Test voice"), key="assistant_voice_test_btn",
+                         help=trans.get("assistant_voice_test_help", "The selected voice says the initial greeting written below. It makes one short request to the Live model and uses a little quota.")):
+                test_phrase = get_config("initial_greeting", "").strip() or str(trans.get("default_legal_warning", "")).strip()
+                if not test_phrase:
+                    st.warning(trans.get("assistant_voice_test_no_greeting", "There is no initial greeting to test: write it first."))
+                else:
+                    test_language_data = load_language_data(current_lang, "assistant.json")
+                    test_language_code = "" if get_config(BILINGUAL_MODE_SETTING, "false") == "true" else str(test_language_data.get("speech_language_code", "")).strip()
+                    with st.spinner(trans.get("assistant_voice_test_spinner", "Preparing the test voice...")):
+                        test_audio, test_error = synthesize_voice_preview(
+                            test_phrase, new_voice or gender_voice_name, test_language_code,
+                            str(test_language_data.get("inline_prompts", {}).get("greeting_exact", "")))
+                    if test_audio:
+                        st.audio(test_audio, format="audio/wav", autoplay=True)
+                    elif test_error == VOICE_TEST_NO_KEY:
+                        st.error(trans.get("assistant_voice_test_no_key", "The voice cannot be tested: the Gemini API key is missing in the environment of the panel."))
+                    elif test_error == VOICE_TEST_NO_AUDIO:
+                        st.warning(trans.get("assistant_voice_test_no_audio", "The model returned no audio. Try again."))
+                    else:
+                        st.error(trans.get("assistant_voice_test_error", "The voice could not be tested: {error}").replace("{error}", test_error))
+            st.caption(trans.get("assistant_voice_note", "Only the voices of the selected gender are shown. In brackets: the tone Google describes and the kind of voice (a guide, from a third-party table). They sometimes do not match what you hear: try them with a real call. The result (accent, interruptions) may vary from one voice to another."))
 
         db_checkbox(trans.get("ui_bilingual_label", "Multilanguage: answer in the language of the caller"), BILINGUAL_MODE_SETTING, "chk_bilingual_mode", False)
         st.caption(trans.get("ui_bilingual_help", "She greets in the system language and goes on in the language of the caller. With allowed languages she only switches to those; left blank, she speaks any. Off, she only speaks the system language."))

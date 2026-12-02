@@ -1,5 +1,5 @@
 {
-  "about": "Initial values shared by the switchboard (phone_assistant.py) and the Web GUI (gui.py): whichever starts first creates the database with them, and a value already stored is never overwritten. It also names the Google models used. Values are text, as they are stored in the database.",
+  "about": "Initial values shared by the switchboard (phone_assistant.py) and the Web GUI (gui.py): whichever starts first creates the database with them, and a value already stored is never overwritten. It also lists the prebuilt voices of Gemini Live and names the Google models used. Values are text, as they are stored in the database.",
   "settings": {
     "wait_seconds": "5",
     "auto_block_spam": "false",
@@ -65,6 +65,44 @@
     "protect_initial_greeting",
     "greeting_mode"
   ],
+  "voices": {
+    "catalog_checked": "2026-11-30",
+    "source_url": "https://firebase.google.com/docs/ai-logic/generate-speech",
+    "note": "Prebuilt voices of Gemini Live. gender (female or male, the same words as voice_names) is what is heard in Gemini 3.8 Live: Google labels Pulcherrima as female. tone is the word Google uses for the voice. pitch comes from a third-party table and is only a guide. The Web GUI lists only the voices of the selected gender; a voice without gender is listed for both. To add a voice, add one entry to options (id = the exact name Google gives). fallback holds the voices used only when a language file does not define voice_names.",
+    "fallback": {"female": "Aoede", "male": "Charon"},
+    "options": [
+      {"id": "Achernar", "gender": "female", "tone": "Soft", "pitch": "Higher"},
+      {"id": "Achird", "gender": "male", "tone": "Friendly", "pitch": "Lower middle"},
+      {"id": "Algenib", "gender": "male", "tone": "Gravelly", "pitch": "Lower"},
+      {"id": "Algieba", "gender": "male", "tone": "Smooth", "pitch": "Lower"},
+      {"id": "Alnilam", "gender": "male", "tone": "Firm", "pitch": "Lower middle"},
+      {"id": "Aoede", "gender": "female", "tone": "Breezy", "pitch": "Middle"},
+      {"id": "Autonoe", "gender": "female", "tone": "Bright", "pitch": "Middle"},
+      {"id": "Callirrhoe", "gender": "female", "tone": "Easy-going", "pitch": "Middle"},
+      {"id": "Charon", "gender": "male", "tone": "Informative", "pitch": "Lower"},
+      {"id": "Despina", "gender": "female", "tone": "Smooth", "pitch": "Middle"},
+      {"id": "Enceladus", "gender": "male", "tone": "Breathy", "pitch": "Lower"},
+      {"id": "Erinome", "gender": "female", "tone": "Clear", "pitch": "Middle"},
+      {"id": "Fenrir", "gender": "male", "tone": "Excitable", "pitch": "Lower middle"},
+      {"id": "Gacrux", "gender": "female", "tone": "Mature", "pitch": "Middle"},
+      {"id": "Iapetus", "gender": "male", "tone": "Clear", "pitch": "Lower middle"},
+      {"id": "Kore", "gender": "female", "tone": "Firm", "pitch": "Middle"},
+      {"id": "Laomedeia", "gender": "female", "tone": "Upbeat", "pitch": "Higher"},
+      {"id": "Leda", "gender": "female", "tone": "Youthful", "pitch": "Higher"},
+      {"id": "Orus", "gender": "male", "tone": "Firm", "pitch": "Lower middle"},
+      {"id": "Puck", "gender": "male", "tone": "Upbeat", "pitch": "Middle"},
+      {"id": "Pulcherrima", "gender": "male", "tone": "Forward", "pitch": "Middle"},
+      {"id": "Rasalgethi", "gender": "male", "tone": "Informative", "pitch": "Middle"},
+      {"id": "Sadachbia", "gender": "male", "tone": "Lively", "pitch": "Lower"},
+      {"id": "Sadaltager", "gender": "male", "tone": "Knowledgeable", "pitch": "Middle"},
+      {"id": "Schedar", "gender": "male", "tone": "Even", "pitch": "Lower middle"},
+      {"id": "Sulafat", "gender": "female", "tone": "Warm", "pitch": "Middle"},
+      {"id": "Umbriel", "gender": "male", "tone": "Easy-going", "pitch": "Lower middle"},
+      {"id": "Vindemiatrix", "gender": "female", "tone": "Gentle", "pitch": "Middle"},
+      {"id": "Zephyr", "gender": "female", "tone": "Bright", "pitch": "Higher"},
+      {"id": "Zubenelgenubi", "gender": "male", "tone": "Casual", "pitch": "Lower middle"}
+    ]
+  },
   "models": {
     "catalog_checked": "2026-11-17",
     "limits_note": "Reference values read from Google AI Studio and the Gemini API pricing page on the date above. Google changes them without notice and no longer publishes the free limits per model: the real ones are in AI Studio (https://aistudio.google.com/rate-limit).",
