@@ -6,7 +6,7 @@ caller numbers & wildcards, caches SPAM lookups, stores structured caller messag
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 3.8
+Version: 3.9
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -37,6 +37,7 @@ import fnmatch
 import fcntl
 import unicodedata
 import difflib
+import hashlib
 import warnings
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
@@ -245,7 +246,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY")
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "3.8"
+APP_VERSION = "3.9"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -294,9 +295,19 @@ HANGUP_STREAM_QUIET_SECONDS = 1.0       # No new audio from the model for this l
 HANGUP_MAX_WAIT_SECONDS = 20.0          # Safety limit: never wait longer than this for the audio to finish
 FAREWELL_CONFIRMED_GRACE_SECONDS = 0.5  # Reduced grace wait once the text model already confirmed the caller closed the call
 FAREWELL_CANCEL_DEFER_SECONDS = 1.0     # Wait briefly on 1-2 word utterances during a pending farewell in case online/Whisper confirms goodbye
+FAREWELL_CALLER_SPEECH_WAIT_SECONDS = 8.0  # The server reported the caller speaking during a pending farewell: wait this long for the transcription before hanging up
+AUTO_CLEANUP_CHECK_SECONDS = 900.0      # How often the daemon checks whether the automatic cleanup is enabled and due (also the retry time while a call is running)
+AUTO_CLEANUP_INTERVAL_SECONDS = 86400.0  # Time between two automatic cleanups (the first one runs when the daemon starts)
+MARKER_TAG_PAIRS = {"<": ">", "[": "]", "{": "}"}   # Opening and closing characters of the markers the model writes instead of speech (<no speech>, [No answer], {pause})
+ROUTING_SETTLE_MAX_SECONDS = 2.0        # Longest wait before the greeting for the monitor players and the PipeWire links to settle
+ROUTING_SETTLE_PAUSE_SECONDS = 0.3      # Pause after a routing change before checking again (the session manager needs a moment to react)
+LEGACY_AAC_EXT = ".m4a"                 # Small compressed copy that older versions created next to a recording
 HOLD_MAX_TOTAL_SECONDS = 900.0          # Accumulated hold time of one call after which the grace warning starts (15 minutes)
 CALL_MAX_TOTAL_SECONDS = 1800.0         # Absolute maximum length of a call answered by the switchboard (30 minutes), whatever the hold or category settings
 CALL_LIMIT_GRACE_SECONDS = 20.0         # After the assistant announces that limit the call is cut this long afterwards, even if the caller keeps talking
+SILENCE_PROMPT_SECONDS = 12.0             # The caller is silent this long in their turn (and the call is not on hold): the assistant asks if they are still there
+SILENCE_AFTER_PROMPT_SECONDS = 15.0      # Silence that goes on this long after that question starts the warning that the call will be hung up
+SILENCE_GRACE_SECONDS = 20.0             # After that warning, the call is closed this long afterwards if nobody speaks
 
 # Long calls with Gemini Live (see PhoneAssistant.live_session_supervisor). Google limits one WebSocket connection to about
 # 10 minutes, and an audio session without context window compression to 15 minutes.
@@ -362,6 +373,7 @@ OUTPUT_SCHEMA = {
         "caller_name":            {"type": "string"},
         "company":                {"type": "string"},
         "summary":                {"type": "string"},
+        "caller_language":        {"type": "string"},
         "response_text":          {"type": "string"}
     },
     "required": ["caller_type", "risk_score", "insult_detected", "private_data_requested", "summary", "response_text"]
@@ -907,7 +919,9 @@ def ensure_database_exists(reset_runtime_state: bool = False) -> None:
         "ALTER TABLE contacts ADD COLUMN mem_days INTEGER",
         "ALTER TABLE contacts ADD COLUMN greeting TEXT DEFAULT ''",
         "ALTER TABLE contacts ADD COLUMN phone_passthrough INTEGER DEFAULT 0",
-        "ALTER TABLE contacts ADD COLUMN greeting_mode TEXT DEFAULT ''"
+        "ALTER TABLE contacts ADD COLUMN greeting_mode TEXT DEFAULT ''",
+        "ALTER TABLE calls ADD COLUMN transcript_translated TEXT DEFAULT ''",
+        "ALTER TABLE messages ADD COLUMN message_original TEXT DEFAULT ''"
     ]:
         try:
             c.execute(alter_sql)
@@ -929,6 +943,10 @@ def ensure_database_exists(reset_runtime_state: bool = False) -> None:
     if c.rowcount == 1:
         c.execute("UPDATE settings SET value=? WHERE key='vad_silence_duration_ms' AND value='900'", (str(DEFAULT_VAD_SILENCE_DURATION_MS),))
         c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='LOW'", (DEFAULT_VAD_START_SENSITIVITY,))
+    # Upgrade installs that still hold the previous start sensitivity default (HIGH): the new default interrupts her less. Other values are not touched
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v39_migrated', '1')")
+    if c.rowcount == 1:
+        c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='HIGH'", (DEFAULT_VAD_START_SENSITIVITY,))
     # Values every start of the daemon sets again (state of the daemon and of the Tor service)
     for setting_key, setting_value in DEFAULTS["runtime_settings"].items():
         c.execute(f"{runtime_insert} INTO settings VALUES (?, ?)", (setting_key, str(setting_value)))
@@ -2595,11 +2613,49 @@ def clean_json_text(raw_text: str) -> str:
 
 ANALYSIS_REPLY_LOG_CHARS = 300   # How much of an unusable analysis reply is written in the console
 
+# Translation of a call into the main language (end of the call, only when the caller spoke another language)
+TRANSLATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "text": {"type": "string"}},
+                "required": ["id", "text"]
+            }
+        }
+    },
+    "required": ["items"]
+}
+TRANSLATION_LINE_PREFIX = "L"            # Id prefix of a transcript line sent to the translation request
+TRANSLATION_MESSAGE_PREFIX = "M"         # Id prefix of a caller message sent to the translation request
+TRANSLATION_NO_LANGUAGE_CODES = ("unknown", "und", "none", "null", "n/a", "mixed")   # Values of caller_language that do not name a language
+_ALT_SPLIT_RE = re.compile(r"\s\|\s\[([^\]\n]{1,80})\]:\s")   # Same pattern as the Web GUI: separates a line from its alternative transcriptions
+
+
+def translation_key(text: str) -> str:
+    """Key under which the translation of one transcript line is stored in calls.transcript_translated: a short hash of its
+    normalized text. The Web GUI computes the same key (a line edited by hand gets another key, so its old translation is not shown)."""
+    normalized = " ".join(str(text or "").split()).lower()
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def main_line_text(text: str) -> str:
+    """The text of a transcript line without its alternative transcriptions (' | [engine]: text')."""
+    cleaned = re.sub(r"^\[Live\]:\s*", "", text)
+    return _ALT_SPLIT_RE.split(cleaned)[0].strip()
+
+
+# Noise / echo warning and spoken markers (the numbers that can be tuned are settings in defaults.json)
+NOISE_LIST_MAX = 50                      # Most interruptions and speech times kept by the noise warning counters
+GREETING_POINTS_MIN_RATIO = 0.55         # Share of the greeting words that must be heard again to count the greeting as repeated
+
 
 def empty_call_analysis() -> Dict[str, Any]:
     """Neutral result of the call analysis: used before the analysis and when the text model gives nothing usable."""
     return {"caller_type": "unknown", "risk_score": 0, "insult_detected": False, "private_data_requested": False,
-            "caller_name": "", "company": "", "summary": "", "response_text": ""}
+            "caller_name": "", "company": "", "summary": "", "caller_language": "", "response_text": ""}
 
 
 def normalize_call_analysis(parsed: Any) -> Optional[Dict[str, Any]]:
@@ -2624,7 +2680,7 @@ def normalize_call_analysis(parsed: Any) -> Optional[Dict[str, Any]]:
     for key in ("insult_detected", "private_data_requested"):
         value = analysis[key]
         analysis[key] = value.strip().lower() == "true" if isinstance(value, str) else bool(value)
-    for key in ("caller_name", "company", "summary", "response_text"):
+    for key in ("caller_name", "company", "summary", "caller_language", "response_text"):
         analysis[key] = str(analysis[key] or "").strip()
     return analysis
 
@@ -2756,6 +2812,7 @@ class PhoneAssistant:
         self._asst_chunk_buffer = ""
         self._asst_chunk_last_time = 0.0
         self._in_angle_tag = False
+        self._angle_tag_close = ">"            # Character that closes the marker that is open across streamed chunks
 
         self.hello_question_sent = False
         self.assistant_turns_done = 0                            # Finished assistant turns (the first one is the greeting)
@@ -2809,11 +2866,34 @@ class PhoneAssistant:
         self.greeting_interrupted_time = 0.0                     # When the caller cut the adaptive greeting (0 = not cut)
         self._greeting_turn_text = ""                            # Text spoken by the assistant during the initial greeting turn
         self._greeting_audio_bytes = 0                           # Audio bytes generated during the initial greeting turn
+        self._greeting_after_text = ""                           # Text the assistant spoke after the caller cut the greeting (she may say the greeting again by herself)
+        self._turn_started = False                               # True once the current model turn produced audio or text
+        self._turn_idle_at_start = False                         # Nothing was playing or queued when the current model turn started
+        self._turn_raw_chars = 0                                 # Characters of the output transcription of the current model turn, as received
+        self._turn_real_chars = 0                                # Characters of it that are real words (not markers such as <no speech> or {pause})
+        self._turn_raw_text = ""                                 # End of that raw text, for the debug trace
+        self._noise_pending: List[float] = []                    # Caller interruptions that still wait for caller speech
+        self._noise_events: List[float] = []                     # Caller interruptions that no caller speech confirmed
+        self._noise_speech_times: List[float] = []               # Moments when a caller line with enough words arrived
+        self._noise_warning_sent = False                         # The caller was warned about the sound already (once per call)
+        try:
+            self.noise_warning_enabled = get_config("noise_warning_enabled", DEFAULTS["settings"]["noise_warning_enabled"]) == "true"
+            self.noise_events_needed = max(1, int(float(get_config("noise_warning_events", DEFAULTS["settings"]["noise_warning_events"]))))
+            self.noise_window_seconds = max(1.0, float(get_config("noise_warning_window_seconds", DEFAULTS["settings"]["noise_warning_window_seconds"])))
+            self.noise_confirm_seconds = max(1.0, float(get_config("noise_warning_confirm_seconds", DEFAULTS["settings"]["noise_warning_confirm_seconds"])))
+            self.noise_min_words = max(1, int(float(get_config("noise_warning_min_words", DEFAULTS["settings"]["noise_warning_min_words"]))))
+        except ValueError:
+            self.noise_warning_enabled = False
+            self.noise_events_needed = int(DEFAULTS["settings"]["noise_warning_events"])
+            self.noise_window_seconds = float(DEFAULTS["settings"]["noise_warning_window_seconds"])
+            self.noise_confirm_seconds = float(DEFAULTS["settings"]["noise_warning_confirm_seconds"])
+            self.noise_min_words = int(DEFAULTS["settings"]["noise_warning_min_words"])
         self._caller_spoke_since_intent = False   # a caller turn arrived after the goodbye / hangup request
         self._intent_text = ""                    # what the assistant had said when the goodbye / hangup was requested
         self._intent_time = 0.0                   # when the goodbye / hangup was requested
         self._asst_turn_start_time = 0.0
         self._farewell_veto_time = 0.0
+        self._farewell_caller_speech_until = 0.0   # Until when a pending farewell waits for the transcription of a caller who was heard speaking
         self._self_interrupt_until = 0.0
         self._last_interrupted_time = 0.0
         self._semantic_last: Dict[str, float] = {}
@@ -2902,6 +2982,7 @@ class PhoneAssistant:
 
         self.caller_pacat = None
         self.asst_pacat = None
+        self._routing_started_player = False   # True when the last routing pass started a monitoring player
 
         self.software_echo_suppression = get_config("software_echo_suppression", "false") == "true"
         self.adaptive_greeting = get_config("greeting_mode", "exact") == "adaptive"
@@ -3384,86 +3465,110 @@ class PhoneAssistant:
             await asyncio.sleep(poll_interval)
         return False, node_name
 
+    async def _routing_pass(self) -> bool:
+        """One pass of the monitor routing: starts or stops the monitoring players, applies their volume and removes the PipeWire links
+        that must not exist. Returns True when it removed a link."""
+        self._routing_started_player = False
+        mode = get_config("monitor_mode", "none")
+        allow_pc_mic = get_config("allow_pc_mic", "false") == "true"
+
+        if mode in ["both", "assistant"]:
+            if self.asst_pacat is None or self.asst_pacat.poll() is not None:
+                self.asst_pacat = self._start_assistant_monitor_player()
+                self._routing_started_player = True
+        else:
+            if self.asst_pacat and self.asst_pacat.poll() is None:
+                self.asst_pacat.terminate()
+                self.asst_pacat = None
+
+        if mode in ["both", "caller"]:
+            if self.caller_pacat is None or self.caller_pacat.poll() is not None:
+                sink = get_default_sink()
+                cmd = ["pacat", "--format=s16le", "--rate=16000", "--channels=1", "--raw", "--volume=65536"]
+                cmd.append(f"--device={sink}" if sink else "--device=auto_null")
+                self.caller_pacat = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                self._routing_started_player = True
+        else:
+            if self.caller_pacat and self.caller_pacat.poll() is None:
+                self.caller_pacat.terminate()
+                self.caller_pacat = None
+
+        volume_pct = monitor_volume_percent()
+        self._monitor_gain = monitor_volume_gain(volume_pct)
+        for player in (self.asst_pacat,):
+            if player and player.poll() is None and self._monitor_volume_applied.get(player.pid) != volume_pct:
+                if await self._apply_player_volume(player.pid, volume_pct):
+                    self._monitor_volume_applied[player.pid] = volume_pct
+
+        removed_link = False
+        phone_output_base = re.sub(r"\.\d+$", "", self.pw_playback_target)
+        try:
+            proc = await asyncio.create_subprocess_exec("pw-link", "-l", "--id", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            out, _ = await proc.communicate()
+            text = out.decode("utf-8", errors="ignore")
+            if not self._routing_diag_logged:
+                bluez_lines = [ln.rstrip() for ln in text.splitlines() if "bluez" in ln]
+                if bluez_lines:
+                    self._routing_diag_logged = True
+                    print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Routing] Bluetooth links at call start:{_R}")
+                    for ln in bluez_lines:
+                        print(f"{_C_MUTED}    {ln}{_R}")
+            src_name = ""
+            for line in text.splitlines():
+                m_src = re.match(r"^\s{1,4}\d+\s+([\w.\-]+):[\w_]+\s*$", line)
+                if m_src:
+                    src_name = m_src.group(1)
+                    continue
+                m_dst = re.match(r"^\s+(\d+)\s+\|->\s+\d+\s+([\w.\-]+):[\w_]+\s*$", line)
+                if m_dst and src_name:
+                    link_id, dst_name = m_dst.group(1), m_dst.group(2)
+                    if not allow_pc_mic and "bluez_output" in dst_name and ("alsa_input" in src_name or "pci" in src_name or "usb" in src_name):
+                        await asyncio.create_subprocess_exec("pw-link", "-d", link_id, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                    if dst_name.startswith(phone_output_base) and (src_name.startswith("auto_null") or "bluez_input" in src_name):
+                        # The caller's audio must never return to the phone's output node, either directly or through the
+                        # monitor of the null sink (bluez_input -> auto_null -> auto_null:monitor -> phone output).
+                        # Other Bluetooth outputs (for example monitoring speakers) are left untouched.
+                        removed_link = True
+                        await asyncio.create_subprocess_exec("pw-link", "-d", link_id, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                        if link_id not in self._removed_loop_links:
+                            self._removed_loop_links.add(link_id)
+                            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Routing] Removed echo loop link {src_name} -> {dst_name}{_R}")
+                        continue
+                    caller_player_alive = bool(self.caller_pacat and self.caller_pacat.poll() is None)
+                    if "bluez_input" in src_name and (mode not in ["both", "caller"] or caller_player_alive):
+                        sink = get_default_sink()
+                        # Never touch links to the persistent auto_null sink (clock source on SBCs with disabled onboard audio).
+                        # A direct link from the phone to the speakers ignores the monitor volume and doubles the caller's voice (echo):
+                        # when the caller is monitored, the monitoring player is the only path to the speakers.
+                        if "auto_null" not in dst_name and (("alsa_output" in dst_name) or (sink and sink in dst_name)):
+                            await asyncio.create_subprocess_exec("pw-link", "-d", link_id, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                            if mode in ["both", "caller"] and (src_name, dst_name) not in self._direct_links_removed:
+                                self._direct_links_removed.add((src_name, dst_name))
+                                self.dbg.log("direct_caller_link_removed", source=src_name, destination=dst_name)
+                                print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Routing] Removed direct link {src_name} -> {dst_name} (it bypassed the monitor volume).{_R}")
+        except Exception:
+            pass
+        return removed_link
+
+    async def _settle_routing(self) -> None:
+        """Runs the routing passes before the greeting until a pass changes nothing (no player started and no link removed).
+        A change in the audio graph in the middle of the greeting (a monitoring player starting, a link removed) made a word of it fall out."""
+        started = time.time()
+        passes = 0
+        while self.running and time.time() - started < ROUTING_SETTLE_MAX_SECONDS:
+            passes += 1
+            try:
+                removed_link = await self._routing_pass()
+            except Exception:
+                break
+            if not (removed_link or self._routing_started_player):
+                break
+            await asyncio.sleep(ROUTING_SETTLE_PAUSE_SECONDS)
+        self.dbg.log("routing_settled", passes=passes, waited_s=round(time.time() - started, 3))
+
     async def monitor_routing_manager(self) -> None:
         while self.running:
-            mode = get_config("monitor_mode", "none")
-            allow_pc_mic = get_config("allow_pc_mic", "false") == "true"
-
-            if mode in ["both", "assistant"]:
-                if self.asst_pacat is None or self.asst_pacat.poll() is not None:
-                    self.asst_pacat = self._start_assistant_monitor_player()
-            else:
-                if self.asst_pacat and self.asst_pacat.poll() is None:
-                    self.asst_pacat.terminate()
-                    self.asst_pacat = None
-
-            if mode in ["both", "caller"]:
-                if self.caller_pacat is None or self.caller_pacat.poll() is not None:
-                    sink = get_default_sink()
-                    cmd = ["pacat", "--format=s16le", "--rate=16000", "--channels=1", "--raw", "--volume=65536"]
-                    cmd.append(f"--device={sink}" if sink else "--device=auto_null")
-                    self.caller_pacat = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            else:
-                if self.caller_pacat and self.caller_pacat.poll() is None:
-                    self.caller_pacat.terminate()
-                    self.caller_pacat = None
-
-            volume_pct = monitor_volume_percent()
-            self._monitor_gain = monitor_volume_gain(volume_pct)
-            for player in (self.asst_pacat,):
-                if player and player.poll() is None and self._monitor_volume_applied.get(player.pid) != volume_pct:
-                    if await self._apply_player_volume(player.pid, volume_pct):
-                        self._monitor_volume_applied[player.pid] = volume_pct
-
-            removed_link = False
-            phone_output_base = re.sub(r"\.\d+$", "", self.pw_playback_target)
-            try:
-                proc = await asyncio.create_subprocess_exec("pw-link", "-l", "--id", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-                out, _ = await proc.communicate()
-                text = out.decode("utf-8", errors="ignore")
-                if not self._routing_diag_logged:
-                    bluez_lines = [ln.rstrip() for ln in text.splitlines() if "bluez" in ln]
-                    if bluez_lines:
-                        self._routing_diag_logged = True
-                        print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Routing] Bluetooth links at call start:{_R}")
-                        for ln in bluez_lines:
-                            print(f"{_C_MUTED}    {ln}{_R}")
-                src_name = ""
-                for line in text.splitlines():
-                    m_src = re.match(r"^\s{1,4}\d+\s+([\w.\-]+):[\w_]+\s*$", line)
-                    if m_src:
-                        src_name = m_src.group(1)
-                        continue
-                    m_dst = re.match(r"^\s+(\d+)\s+\|->\s+\d+\s+([\w.\-]+):[\w_]+\s*$", line)
-                    if m_dst and src_name:
-                        link_id, dst_name = m_dst.group(1), m_dst.group(2)
-                        if not allow_pc_mic and "bluez_output" in dst_name and ("alsa_input" in src_name or "pci" in src_name or "usb" in src_name):
-                            await asyncio.create_subprocess_exec("pw-link", "-d", link_id, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                        if dst_name.startswith(phone_output_base) and (src_name.startswith("auto_null") or "bluez_input" in src_name):
-                            # The caller's audio must never return to the phone's output node, either directly or through the
-                            # monitor of the null sink (bluez_input -> auto_null -> auto_null:monitor -> phone output).
-                            # Other Bluetooth outputs (for example monitoring speakers) are left untouched.
-                            removed_link = True
-                            await asyncio.create_subprocess_exec("pw-link", "-d", link_id, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                            if link_id not in self._removed_loop_links:
-                                self._removed_loop_links.add(link_id)
-                                print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Routing] Removed echo loop link {src_name} -> {dst_name}{_R}")
-                            continue
-                        caller_player_alive = bool(self.caller_pacat and self.caller_pacat.poll() is None)
-                        if "bluez_input" in src_name and (mode not in ["both", "caller"] or caller_player_alive):
-                            sink = get_default_sink()
-                            # Never touch links to the persistent auto_null sink (clock source on SBCs with disabled onboard audio).
-                            # A direct link from the phone to the speakers ignores the monitor volume and doubles the caller's voice (echo):
-                            # when the caller is monitored, the monitoring player is the only path to the speakers.
-                            if "auto_null" not in dst_name and (("alsa_output" in dst_name) or (sink and sink in dst_name)):
-                                await asyncio.create_subprocess_exec("pw-link", "-d", link_id, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                                if mode in ["both", "caller"] and (src_name, dst_name) not in self._direct_links_removed:
-                                    self._direct_links_removed.add((src_name, dst_name))
-                                    self.dbg.log("direct_caller_link_removed", source=src_name, destination=dst_name)
-                                    print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Routing] Removed direct link {src_name} -> {dst_name} (it bypassed the monitor volume).{_R}")
-            except Exception:
-                pass
-
+            removed_link = await self._routing_pass()
             # Re-check quickly after removing a link in case the session manager recreates it; relaxed polling otherwise.
             await asyncio.sleep(0.5 if removed_link else 2.0)
 
@@ -3895,22 +4000,28 @@ class PhoneAssistant:
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
 
-    def _release_hangup_calls(self, reason: str) -> None:
+    def _release_hangup_calls(self, reason: str, ignored: bool = False) -> None:
         """The hangup was cancelled or ignored: the model is still waiting for the answer to its tool call, and without it
-        the model stays silent. Answer the call(s) with 'not hung up' and tell it, as text, to keep attending the caller."""
+        the model stays silent. Answer the call(s) with 'not hung up' and tell it, as text, to keep attending the caller.
+        When ignored is True (a request repeated during the veto after the text model said the caller has not closed the
+        call) only the tool response is sent: the veto was opened by a cancellation that already sent the text, and a new
+        text would restart the model turn, cut its sentence and make it say goodbye and call hangup again, in a loop."""
         calls, self._pending_hangup_calls = self._pending_hangup_calls, []
         if not calls or self._live_session is None:
             return
-        self._spawn(self._answer_cancelled_hangup(self._live_session, calls, reason))
+        self._spawn(self._answer_cancelled_hangup(self._live_session, calls, reason, ignored))
 
-    async def _answer_cancelled_hangup(self, session: Any, calls: List[Tuple[str, str]], reason: str) -> None:
-        message = self.prompts_data.get("hangup_cancelled", "")
+    async def _answer_cancelled_hangup(self, session: Any, calls: List[Tuple[str, str]], reason: str, ignored: bool = False) -> None:
+        message = self.prompts_data.get("hangup_ignored_note" if ignored else "hangup_cancelled", "")
         try:
             await session.send_tool_response(function_responses=[
                 types.FunctionResponse(id=call_id, name=name, response={"ok": False, "hung_up": False, "note": message}) for call_id, name in calls])
             self.dbg.log("hangup_answer", action="tool_response", reason=reason, calls=len(calls))
         except Exception as e:
             self.dbg.log("hangup_answer", action="tool_response_failed", reason=reason, error=str(e))
+        if ignored:
+            self.dbg.log("hangup_answer", action="text_skipped", reason=reason)
+            return
         if message:
             try:
                 self._note_self_interrupt()
@@ -3927,13 +4038,14 @@ class PhoneAssistant:
         self._hangup_tool_seen = True
         if time.time() - self._farewell_veto_time < FAREWELL_VETO_SECONDS:
             self.log_decision("hangup", gemini="tool", text="the text model said the caller has not closed the call", result="ignored")
-            self._release_hangup_calls("ignored")
+            self._release_hangup_calls("ignored", ignored=True)
             return
         if self.farewell_pending:
             self.log_decision("hangup", gemini="tool", text="goodbye already pending", result="pending", detail="waiting for the caller's reaction")
             return
         self.farewell_pending = True
         self.farewell_drained_since = 0.0
+        self._farewell_caller_speech_until = 0.0
         self._pending_cancel_check = None
         self._closing_vote = None
         self._caller_spoke_since_intent = False
@@ -4230,10 +4342,17 @@ class PhoneAssistant:
         where it is transcribed as if the caller had said it."""
         dropped = 0
         self_inflicted = time.time() < self._self_interrupt_until
+        self._reset_turn_tracking()
         if not self_inflicted:
+            self._noise_register_interruption()
             self._last_interrupted_time = time.time()
             if self.greeting_points_pending:
                 self.greeting_interrupted_time = time.time()   # The caller cut the adaptive greeting: its points are still owed
+            if self.farewell_pending and not self.hanging_up:
+                # The caller is speaking over the farewell, but the transcription arrives only when the sentence ends: hold the hangup until then
+                self._farewell_caller_speech_until = time.time() + FAREWELL_CALLER_SPEECH_WAIT_SECONDS
+                self.farewell_drained_since = 0.0
+                self.dbg.log("farewell", action="wait_caller_speech", wait_s=FAREWELL_CALLER_SPEECH_WAIT_SECONDS)
         if self.flush_on_interrupt and not self_inflicted:
             try:
                 while True:
@@ -4274,6 +4393,45 @@ class PhoneAssistant:
         while time.time() < deadline and not self.is_playback_drained():
             await asyncio.sleep(0.1)
 
+    def _start_playback_process(self, cmd: List[str], env: Dict[str, str], old_proc: Any) -> Any:
+        """Replaces the playback player (pw-play) by a new one. Every start begins with a short silence, so the Bluetooth link
+        settles on silence and not on the first word of the sentence."""
+        if old_proc:
+            self.dbg.log("playback_proc_died", returncode=old_proc.poll(), spawns=self._pb_spawns)
+            try:
+                old_proc.kill()
+                old_proc.wait()
+            except Exception:
+                pass
+        if self._pb_stderr is None and self.dbg.enabled:
+            try:
+                self._pb_stderr = open(self.dbg.path.replace(".jsonl", "_pw-play.log"), "ab")
+            except Exception:
+                self._pb_stderr = None
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._pb_stderr or subprocess.DEVNULL, env=env)
+        self._playback_proc = proc
+        self._pb_spawns += 1
+        self.dbg.log("playback_proc_started", pid=proc.pid, target=self.pw_playback_target, spawns=self._pb_spawns)
+        if self.playback_lead_silence_ms > 0:
+            lead_bytes = int(PLAYBACK_BYTES_PER_SECOND * self.playback_lead_silence_ms / 1000)
+            lead_bytes -= lead_bytes % PLAYBACK_FRAME_BYTES
+            try:
+                proc.stdin.write(b"\x00" * lead_bytes)
+                proc.stdin.flush()
+                self.playback_end_time = time.time() + lead_bytes / PLAYBACK_BYTES_PER_SECOND
+                self.dbg.log("playback_lead_silence", ms=self.playback_lead_silence_ms, bytes=lead_bytes, spawns=self._pb_spawns)
+            except Exception as e:
+                self._pb_last_error = repr(e)
+        return proc
+
+    def _write_playback_chunk(self, proc: Any, chunk: bytes) -> None:
+        """Writes one chunk of model audio to the player and updates the playback counters. Raises when the player is gone."""
+        proc.stdin.write(chunk)
+        proc.stdin.flush()
+        self._pb_written_bytes += len(chunk)
+        self.last_chunk_audio_time = time.time()
+        self.playback_end_time = max(self.playback_end_time, self.last_chunk_audio_time) + len(chunk) / PLAYBACK_BYTES_PER_SECOND
+
     def sync_playback_loop(self) -> None:
         cmd = ["pw-play", f"--target={self.pw_playback_target}", "-P", '{"node.dont-reconnect": true}', "--format=s16", "--rate=24000", "--channels=1", "-"]
         env = os.environ.copy()
@@ -4297,44 +4455,21 @@ class PhoneAssistant:
                     self.currently_playing = True
 
                     if proc is None or proc.poll() is not None:
-                        if proc:
-                            self.dbg.log("playback_proc_died", returncode=proc.poll(), spawns=self._pb_spawns)
-                            try:
-                                proc.kill()
-                                proc.wait()
-                            except Exception:
-                                pass
-                        if self._pb_stderr is None and self.dbg.enabled:
-                            try:
-                                self._pb_stderr = open(self.dbg.path.replace(".jsonl", "_pw-play.log"), "ab")
-                            except Exception:
-                                self._pb_stderr = None
-                        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._pb_stderr or subprocess.DEVNULL, env=env)
-                        self._playback_proc = proc
-                        self._pb_spawns += 1
-                        self.dbg.log("playback_proc_started", pid=proc.pid, target=self.pw_playback_target, spawns=self._pb_spawns)
-
-                        if self._pb_spawns == 1 and self.playback_lead_silence_ms > 0:
-                            # First player start of the call only: let the Bluetooth SCO link settle on silence, not on the first word
-                            lead_bytes = int(PLAYBACK_BYTES_PER_SECOND * self.playback_lead_silence_ms / 1000)
-                            lead_bytes -= lead_bytes % PLAYBACK_FRAME_BYTES
-                            try:
-                                proc.stdin.write(b"\x00" * lead_bytes)
-                                proc.stdin.flush()
-                                self.playback_end_time = time.time() + lead_bytes / PLAYBACK_BYTES_PER_SECOND
-                                self.dbg.log("playback_lead_silence", ms=self.playback_lead_silence_ms, bytes=lead_bytes)
-                            except Exception as e:
-                                self._pb_last_error = repr(e)
+                        proc = self._start_playback_process(cmd, env, proc)
 
                     try:
-                        proc.stdin.write(chunk)
-                        proc.stdin.flush()
-                        self._pb_written_bytes += len(chunk)
-                        self.last_chunk_audio_time = time.time()
-                        self.playback_end_time = max(self.playback_end_time, self.last_chunk_audio_time) + len(chunk) / PLAYBACK_BYTES_PER_SECOND
+                        self._write_playback_chunk(proc, chunk)
                     except Exception as e:
+                        # The player died between the check and the write (it is killed to drop queued audio): start a new one and play the same chunk, so the start of the sentence is not lost
                         self._pb_write_fail += 1
                         self._pb_last_error = repr(e)
+                        self.dbg.log("playback_write_retry", error=repr(e), spawns=self._pb_spawns)
+                        proc = self._start_playback_process(cmd, env, proc)
+                        try:
+                            self._write_playback_chunk(proc, chunk)
+                        except Exception as e2:
+                            self._pb_write_fail += 1
+                            self._pb_last_error = repr(e2)
 
                     self.audio_out_queue.task_done()
                 except queue.Empty:
@@ -4539,27 +4674,30 @@ class PhoneAssistant:
                 self._pending_cancel_check = None
 
     def _strip_streamed_angle_tags(self, text: str) -> str:
-        """Strips <...> tags from streamed output chunks even when a tag is split across two or more chunks."""
+        """Strips the markers <...>, [...] and {...} from streamed output chunks even when a marker is split across two or more chunks.
+        The model writes them instead of speech and they are never part of what a person says."""
         out = []
         i = 0
         n = len(text)
         while i < n:
             if self._in_angle_tag:
-                close_idx = text.find(">", i)
+                close_idx = text.find(self._angle_tag_close, i)
                 if close_idx == -1:
                     return "".join(out)
                 self._in_angle_tag = False
                 i = close_idx + 1
             else:
-                open_idx = text.find("<", i)
-                if open_idx == -1:
+                openers = [(text.find(opener, i), opener) for opener in MARKER_TAG_PAIRS if text.find(opener, i) != -1]
+                if not openers:
                     out.append(text[i:])
                     break
+                open_idx, opener = min(openers)
                 if open_idx > i:
                     out.append(text[i:open_idx])
-                close_idx = text.find(">", open_idx + 1)
+                close_idx = text.find(MARKER_TAG_PAIRS[opener], open_idx + 1)
                 if close_idx == -1:
                     self._in_angle_tag = True
+                    self._angle_tag_close = MARKER_TAG_PAIRS[opener]
                     break
                 i = close_idx + 1
         return "".join(out)
@@ -4651,6 +4789,7 @@ class PhoneAssistant:
         self.log_decision("hangup", gemini="assistant text had a goodbye", text=reason, result="cancelled")
         self.farewell_pending = False
         self.farewell_drained_since = 0.0
+        self._farewell_caller_speech_until = 0.0
         self._pending_cancel_check = None
         self._hangup_tool_seen = False
         self._closing_vote = None
@@ -4665,6 +4804,7 @@ class PhoneAssistant:
                           text="goodbye in the text" if not self._hangup_tool_seen else "goodbye intent", result="hangup", detail=reason)
         self.farewell_pending = False
         self.farewell_drained_since = 0.0
+        self._farewell_caller_speech_until = 0.0
         self._pending_cancel_check = None
         self.hanging_up = self.hangup_triggered = True
         self.hangup_triggered_time = time.time()
@@ -4818,6 +4958,12 @@ class PhoneAssistant:
 
     def _greeting_points_already_delivered(self) -> bool:
         """True when the assistant already spoke the essential points of the greeting before being interrupted."""
+        if self.greeting_phrase and self._greeting_after_text:
+            # The assistant said the greeting again by herself after the cut (for example when line noise cut it): the caller heard it
+            repeated_words = [w for w in fold_text(self.greeting_phrase).split() if len(w) >= 4]
+            heard_again = set(fold_text(self._greeting_after_text).split())
+            if repeated_words and (sum(1 for w in repeated_words if w in heard_again) / len(repeated_words)) >= GREETING_POINTS_MIN_RATIO:
+                return True
         if not self.greeting_phrase or not self._greeting_turn_text:
             return False
         phrase_words = [w for w in fold_text(self.greeting_phrase).split() if len(w) >= 4]
@@ -4828,6 +4974,97 @@ class PhoneAssistant:
             if total_s <= 0 or played_s >= min(total_s * 0.60, max(0.0, total_s - 2.0)):
                 return True
         return False
+
+    # ------------------------------------------------------------------ model turns that are only markers
+    def _reset_turn_tracking(self) -> None:
+        self._turn_started = False
+        self._turn_idle_at_start = False
+        self._turn_raw_chars = 0
+        self._turn_real_chars = 0
+        self._turn_raw_text = ""
+
+    def _turn_note_start(self) -> None:
+        """Called with the first audio or text of a model turn: remembers whether the player was idle (nothing of an earlier turn left)."""
+        if not self._turn_started:
+            self._turn_started = True
+            self._turn_idle_at_start = (not self.currently_playing) and self.audio_out_queue.qsize() == 0
+
+    def _drop_queued_assistant_audio(self) -> int:
+        """Throws away the model audio that is queued and stops the player (it starts again with the next audio). Returns the chunks dropped."""
+        dropped = 0
+        try:
+            while True:
+                self.audio_out_queue.get_nowait()
+                self.audio_out_queue.task_done()
+                dropped += 1
+        except queue.Empty:
+            pass
+        proc = self._playback_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        self._flush_assistant_monitor()
+        self.playback_end_time = time.time()
+        return dropped
+
+    def _finish_marker_turn(self) -> None:
+        """End of the generation of a model turn. When everything the model said in it was markers or placeholders (<no speech>,
+        {pause}, 'nothing'...), the audio of that turn is not played: it would be heard as strange words. Only when nothing of an
+        earlier turn was still playing, so no real speech is cut. What was already played cannot be taken back."""
+        raw_chars, real_chars, idle, raw_text = self._turn_raw_chars, self._turn_real_chars, self._turn_idle_at_start, self._turn_raw_text
+        self._reset_turn_tracking()
+        if raw_chars <= 0 or real_chars > 0 or not idle:
+            return
+        dropped = self._drop_queued_assistant_audio()
+        self.dbg.log("marker_turn_audio_dropped", raw=raw_text, dropped_chunks=dropped, state=self._state_snapshot())
+        print(f"{_C_MUTED}[{get_timestamp()}] [Live] The model turn held only markers ({raw_text.strip()[:40]!r}): its audio was dropped ({dropped} chunks){_R}", flush=True)
+
+    # ------------------------------------------------------------------ noise / echo warning
+    def _noise_register_interruption(self) -> None:
+        """A caller interruption waits for caller speech with enough words; without it, it counts as a noise event."""
+        if self.noise_warning_enabled and not self._noise_warning_sent:
+            self._noise_pending.append(time.time())
+            del self._noise_pending[:-NOISE_LIST_MAX]
+
+    def _noise_register_caller_speech(self, text: str) -> None:
+        if self.noise_warning_enabled and not self._noise_warning_sent and len(text.split()) >= self.noise_min_words:
+            self._noise_speech_times.append(time.time())
+            del self._noise_speech_times[:-NOISE_LIST_MAX]
+
+    async def _check_noise_warning(self, session: Any) -> None:
+        """Called when the assistant finishes a turn. Enough caller interruptions in a short time that no caller speech confirmed
+        mean that the line is noisy or has echo: the assistant tells the caller once, with the sentence of assistant.json."""
+        if self._noise_warning_sent:
+            return
+        now = time.time()
+        still_pending: List[float] = []
+        for moment in self._noise_pending:
+            if any(moment <= spoke <= moment + self.noise_confirm_seconds for spoke in self._noise_speech_times):
+                continue
+            if now - moment > self.noise_confirm_seconds:
+                self._noise_events.append(moment)
+            else:
+                still_pending.append(moment)
+        self._noise_pending = still_pending
+        del self._noise_events[:-NOISE_LIST_MAX]
+        recent = [moment for moment in self._noise_events if now - moment <= self.noise_window_seconds]
+        if len(recent) < self.noise_events_needed:
+            return
+        if self.hanging_up or self.on_hold or self.farewell_pending or not self._greeting_sent:
+            return
+        self._noise_warning_sent = True
+        phrase = str(self.prompts_data.get("noise_warning_phrase", "")).strip()
+        template = str(self.prompts_data.get("noise_warning", "")).strip()
+        if not phrase or not template:
+            return
+        self._note_self_interrupt()
+        await session.send_realtime_input(text=template.replace("{phrase}", phrase))
+        self.dbg.log("noise_warning", events=len(recent), window_s=self.noise_window_seconds, confirm_s=self.noise_confirm_seconds, min_words=self.noise_min_words)
+        logged_text = str(self.words_data.get("noise_warning_logged", "")).strip()
+        if logged_text:
+            self.log_system_message(logged_text, "🔊")
 
     async def _check_greeting_points(self, session: Any) -> None:
         """Adaptive greeting: makes sure the caller hears the essential points of the greeting even when the caller spoke over it.
@@ -5187,6 +5424,7 @@ class PhoneAssistant:
                 self.greeting_started_time = time.time()
                 self.greeting_audio_received = False
 
+            await self._settle_routing()
             self._note_self_interrupt()
 
             self.greeting_started_time = time.time()
@@ -5208,7 +5446,9 @@ class PhoneAssistant:
                     self._cancel_pending_farewell(f"the caller did not close the conversation: '{deferred_text}'")
 
             if self.farewell_pending and not self.hanging_up and self._pending_cancel_check is None:
-                if self.is_playback_drained():
+                if time.time() < self._farewell_caller_speech_until:
+                    self.farewell_drained_since = 0.0   # The caller was heard speaking: the transcription decides, not the silence
+                elif self.is_playback_drained():
                     farewell_in_turn = self._is_farewell(self._asst_turn_text)
                     grace_needed = (
                         FAREWELL_CONFIRMED_GRACE_SECONDS
@@ -5253,7 +5493,7 @@ class PhoneAssistant:
                     self.current_wait_start = time.time()
 
             if not self.hanging_up:
-                silence_threshold = self.category_wait_seconds if (self.on_hold or self.priority_call) else 25.0
+                silence_threshold = self.category_wait_seconds if (self.on_hold or self.priority_call) else SILENCE_PROMPT_SECONDS
                 time_without_user = time.time() - self.last_user_spoke_time
                 total_hold_time = self.accumulated_wait_time + (time.time() - self.current_wait_start if self.on_hold and self.current_wait_start > 0 else 0)
                 call_elapsed = (time.time() - self.call_start_time) if self.call_start_time > 0 else 0.0
@@ -5272,7 +5512,7 @@ class PhoneAssistant:
                         self._note_self_interrupt()
                         await session.send_realtime_input(text=self.prompts_data.get("silence_grace_end", ""))
                 elif self.waiting_definitive_cut:
-                    if time.time() - self.cut_warning_time > 20.0:
+                    if time.time() - self.cut_warning_time > SILENCE_GRACE_SECONDS:
                         self.hanging_up = self.forced_goodbye_active = self.hangup_triggered = True
                         self.hangup_reason = "completed"
                         self.log_system_message("Grace period exhausted. Forcing hangup...", "❌")
@@ -5293,7 +5533,7 @@ class PhoneAssistant:
                     self._note_self_interrupt()
                     await session.send_realtime_input(text=self.prompts_data.get("hello_question", ""))
 
-                elif self.hello_question_sent and not self.waiting_definitive_cut and time_without_user > 15.0:
+                elif self.hello_question_sent and not self.waiting_definitive_cut and time_without_user > SILENCE_AFTER_PROMPT_SECONDS:
                     self.waiting_definitive_cut = True
                     self.cut_warning_time = time.time()
                     self.last_user_spoke_time = time.time()
@@ -5345,10 +5585,15 @@ class PhoneAssistant:
                 for _event_flag in ("turn_complete", "generation_complete"):
                     if getattr(sc, _event_flag, False):
                         self.dbg.log(_event_flag)
+                if getattr(sc, "generation_complete", False):
+                    self._finish_marker_turn()
                 if getattr(sc, "turn_complete", False):
                     self.assistant_turns_done += 1
+                    self._reset_turn_tracking()
                 if getattr(sc, "turn_complete", False) and self.greeting_points_pending:
                     await self._check_greeting_points(session)
+                if getattr(sc, "turn_complete", False) and self.noise_warning_enabled and not self._noise_warning_sent:
+                    await self._check_noise_warning(session)
                 itx = getattr(sc, "input_transcription", None)
                 if itx and itx.text and self.hanging_up and getattr(self, "hangup_triggered", False):
                     itx = None
@@ -5378,6 +5623,7 @@ class PhoneAssistant:
 
                 if itx and getattr(itx, "text", None):
                     self.last_user_spoke_time = time.time()
+                    self._noise_register_caller_speech(itx.text)
                     self.hello_question_sent = False
                     self._in_angle_tag = False
                     suspect_echo = self._itx_is_suspect_echo(itx.text)
@@ -5411,6 +5657,7 @@ class PhoneAssistant:
                         self._check_priority_keywords(itx.text, "gemini")
 
                     if self.farewell_pending and not suspect_echo:
+                        self._farewell_caller_speech_until = 0.0   # The transcription of the caller who was heard speaking arrived: it decides now
                         if self._is_farewell(itx.text, fuzzy=True):
                             self._pending_cancel_check = None
                             self._commit_farewell_hangup("caller also said goodbye")
@@ -5494,6 +5741,7 @@ class PhoneAssistant:
                             inline_data = getattr(part, "inline_data", None)
                             if inline_data and isinstance(getattr(inline_data, "data", None), bytes):
                                 self.greeting_audio_received = True
+                                self._turn_note_start()
                                 if self.assistant_turns_done == 0:
                                     self._greeting_audio_bytes += len(inline_data.data)
                                 target_byte_idx = int((time.time() - self.call_start_time) * 24000) * 2
@@ -5512,14 +5760,20 @@ class PhoneAssistant:
                 if otx and getattr(otx, "text", None):
                     self.user_turn_audio.clear()
                     self.dbg.log("out_tx", raw=otx.text)
+                    self._turn_note_start()
+                    self._turn_raw_chars += len(otx.text.strip())
+                    self._turn_raw_text = (self._turn_raw_text + otx.text)[-80:]
                     tag_stripped = self._strip_streamed_angle_tags(otx.text)
                     clean_otx = clean_ai_text(tag_stripped) if tag_stripped else ""
                     if clean_otx and self._is_assistant_placeholder(clean_otx):
                         # Placeholder utterance (e.g. "..." or "Nothing" or "<no speech detected>"): keep it out of the transcript and the memory
                         clean_otx = ""
                     if clean_otx:
+                        self._turn_real_chars += len(clean_otx)
                         if self.assistant_turns_done == 0:
                             self._greeting_turn_text = (self._greeting_turn_text + " " + clean_otx).strip()
+                        elif self.greeting_points_pending and self.greeting_interrupted_time > 0:
+                            self._greeting_after_text = (self._greeting_after_text + " " + clean_otx).strip()
                         clean_norm = re.sub(r"[^\w\s]", "", clean_otx.lower()).strip()
                         now = time.time()
                         self.recent_asst_phrases = [p for p in self.recent_asst_phrases if now - p[1] < 18.0]
@@ -5583,6 +5837,7 @@ class PhoneAssistant:
                                 and not self.hello_question_sent and time.time() - self._farewell_veto_time >= FAREWELL_VETO_SECONDS):
                             self.farewell_pending = True
                             self.farewell_drained_since = 0.0
+                            self._farewell_caller_speech_until = 0.0
                             self._pending_cancel_check = None
                             self._closing_vote = None
                             self._caller_spoke_since_intent = False
@@ -5820,14 +6075,130 @@ class PhoneAssistant:
         client_rec_val = self.client_recording_path if os.path.exists(self.client_recording_path) else ""
         rec_val = self.recording_path if os.path.exists(self.recording_path) else ""
 
+        translated_json = ""
+        try:
+            translated_json = await asyncio.to_thread(self.translate_call_to_main_language, final_trans)
+        except Exception as translation_failure:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] Translation skipped: {translation_failure}{_R}")
+
         conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
         conn.execute(
-            "UPDATE calls SET duration=?, tag=?, client_name=?, base_tag=?, base_client_name=?, company=?, transcript=?, spam_score=?, audio_path=?, client_audio_path=?, summary=? WHERE id=?",
-            (duration_sec, final_tag, client_n, analysis_tag, analysis_client_name, comp_n, final_trans, max_spam_score, rec_val, client_rec_val, call_summary, self.call_id)
+            "UPDATE calls SET duration=?, tag=?, client_name=?, base_tag=?, base_client_name=?, company=?, transcript=?, spam_score=?, audio_path=?, client_audio_path=?, summary=?, transcript_translated=? WHERE id=?",
+            (duration_sec, final_tag, client_n, analysis_tag, analysis_client_name, comp_n, final_trans, max_spam_score, rec_val, client_rec_val, call_summary, translated_json, self.call_id)
         )
         conn.commit()
         conn.close()
         print(f"{_C_SERVER}[{get_timestamp()}] {ICON_OK}[Post-Processing] Complete. Tagged as: {final_tag}{_R}")
+
+    def translate_call_to_main_language(self, final_trans: str) -> str:
+        """When the caller spoke another language than the main one, translates the lines of the conversation and the messages left
+        by the caller into the main language with the text model. The messages are saved translated (message_original keeps what the
+        assistant wrote). Returns the JSON for calls.transcript_translated ('' when nothing was translated). Any failure leaves the
+        original texts as they are."""
+        if not knob_bool("translate_foreign_calls", True):
+            return ""
+        prompt_template = str(self.prompts_data.get("translation_prompt", "")).strip()
+        language_name = str(self.assistant_data.get("main_language_name", "")).strip()
+        if not prompt_template or not language_name:
+            return ""
+        main_code = self.current_lang.split("-")[0].lower()
+        caller_code = re.split(r"[-_\s]", str(self.last_call_json.get("caller_language", "") or "").strip().lower())[0]
+        if not caller_code or caller_code == main_code or caller_code in TRANSLATION_NO_LANGUAGE_CODES:
+            return ""
+
+        line_texts: Dict[str, str] = {}
+        line_keys: Dict[str, str] = {}
+        seen_keys = set()
+        for block in final_trans.split("\n\n"):
+            match = re.match(r"^[🗣📞]\s*\[\d{2}:\d{2}:\d{2}\]:\s*(.*)", block.strip(), re.DOTALL)
+            if not match:
+                continue
+            main_text = main_line_text(match.group(1))
+            key = translation_key(main_text)
+            if not main_text or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            item_id = f"{TRANSLATION_LINE_PREFIX}{len(line_texts) + 1}"
+            line_texts[item_id] = main_text
+            line_keys[item_id] = key
+
+        message_texts: Dict[str, str] = {}
+        try:
+            conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+            try:
+                for message_id, message_text in conn.execute(
+                        "SELECT id, message_text FROM messages WHERE call_id=? AND (message_original IS NULL OR message_original='') ORDER BY id", (self.call_id,)).fetchall():
+                    if str(message_text or "").strip():
+                        message_texts[f"{TRANSLATION_MESSAGE_PREFIX}{message_id}"] = str(message_text).strip()
+            finally:
+                conn.close()
+        except Exception as db_error:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] The messages of the call could not be read for the translation: {db_error}{_R}")
+
+        everything: List[Tuple[str, str]] = list(message_texts.items()) + list(line_texts.items())
+        if not everything:
+            return ""
+
+        chunk_limit = max(500, knob_int("translation_chunk_chars", int(DEFAULTS["settings"]["translation_chunk_chars"])))
+        chunks: List[List[Tuple[str, str]]] = []
+        current_chunk: List[Tuple[str, str]] = []
+        current_chars = 0
+        for item in everything:
+            if current_chunk and current_chars + len(item[1]) > chunk_limit:
+                chunks.append(current_chunk)
+                current_chunk, current_chars = [], 0
+            current_chunk.append(item)
+            current_chars += len(item[1])
+        if current_chunk:
+            chunks.append(current_chunk)
+
+        is_gemma = model_family(self.model_text) == "gemma"
+        translated: Dict[str, str] = {}
+        for chunk in chunks:
+            payload = json.dumps([{"id": item_id, "text": text} for item_id, text in chunk], ensure_ascii=False)
+            prompt = prompt_template.replace("{language}", language_name).replace("{items}", payload)
+            if is_gemma:
+                prompt += f"\n\nOUTPUT MUST BE STRICTLY A JSON OBJECT CONFORMING TO THIS SCHEMA:\n{json.dumps(TRANSLATION_SCHEMA, indent=2)}\n\nJSON:\n"
+                config = build_text_config(self.model_text)
+            else:
+                config = build_text_config(self.model_text, TRANSLATION_SCHEMA, permissive_safety=True)
+            try:
+                buf = io.StringIO()
+                with contextlib.redirect_stderr(buf):
+                    response = generate_text_sync(self.client_text, self.model_text, prompt, config)
+                parsed = json.loads(clean_json_text(extract_response_text(response, default="{}")))
+                returned = parsed.get("items", []) if isinstance(parsed, dict) else parsed
+                for entry in returned if isinstance(returned, list) else []:
+                    if isinstance(entry, dict) and str(entry.get("id", "")) in dict(chunk) and str(entry.get("text", "") or "").strip():
+                        translated[str(entry["id"])] = str(entry["text"]).strip()
+            except Exception as translation_error:
+                print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] The translation could not be made ({self.model_text}): {describe_model_error(translation_error)}{_R}")
+                break
+
+        lines_result: Dict[str, str] = {}
+        for item_id, text in line_texts.items():
+            new_text = translated.get(item_id, "")
+            if new_text and fold_text(new_text) != fold_text(text):
+                lines_result[line_keys[item_id]] = new_text
+        messages_done = 0
+        try:
+            conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+            try:
+                for item_id, text in message_texts.items():
+                    new_text = translated.get(item_id, "")
+                    if new_text and fold_text(new_text) != fold_text(text):
+                        conn.execute("UPDATE messages SET message_original=?, message_text=? WHERE id=?", (text, new_text, int(item_id[len(TRANSLATION_MESSAGE_PREFIX):])))
+                        messages_done += 1
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as db_error:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] The translated messages could not be saved: {db_error}{_R}")
+        if lines_result or messages_done:
+            print(f"{_C_SERVER}[{get_timestamp()}] {ICON_SERVER}[Post-Processing] Translated into {main_code}: {len(lines_result)} lines, {messages_done} messages (caller language: {caller_code}).{_R}")
+        if not lines_result:
+            return ""
+        return json.dumps({"language": main_code, "lines": lines_result}, ensure_ascii=False)
 
     def build_category_rules(self) -> str:
         """Joins the instructions written in the categories (always added, like the rest of the general instructions).
@@ -5843,6 +6214,9 @@ class PhoneAssistant:
             rule_text = rule_text.replace("{boss_name}", self.boss_name).replace("{assistant_name}", self.assistant_name)
             header = header_template.replace("{category}", str(rule.get("category", "")).strip())
             blocks.append(f"{header}\n{rule_text}")
+        conflict_note = str(self.assistant_data.get("category_rules_conflict_note", "")).strip()
+        if len(blocks) > 1 and conflict_note:
+            blocks.insert(0, conflict_note)   # The order of the categories in the Web GUI is the order of priority
         return "\n\n".join(blocks)
 
     def _reject_blacklisted_call(self, contact_match: Dict[str, Any]) -> None:
@@ -6104,6 +6478,8 @@ class PhoneAssistant:
             audioop=audioop is not None, instruction_chars=len(instruction), bilingual=self.bilingual, bilingual_languages=self.bilingual_languages, bilingual_word_languages=self.bilingual_word_languages,
             pw_record_target=self.pw_record_target, pw_playback_target=self.pw_playback_target,
             monitor_mode=getattr(self, "monitor_mode", None), python=sys.version.split()[0],
+            noise_warning={"enabled": self.noise_warning_enabled, "events": self.noise_events_needed, "window_s": self.noise_window_seconds,
+                           "confirm_s": self.noise_confirm_seconds, "min_words": self.noise_min_words},
         )
         is_whitelisted = bool(contact_match and contact_match.get("type") == "whitelist")
         spam_task = early_spam_task or asyncio.create_task(self.check_network_spam(is_whitelisted=is_whitelisted))
@@ -6563,6 +6939,81 @@ class OnionService:
 ONION = OnionService()
 
 
+def _remove_recording_files(audio_path: str) -> None:
+    """Deletes a recording together with any legacy compressed copy."""
+    for path in (audio_path, os.path.splitext(audio_path)[0] + LEGACY_AAC_EXT if audio_path else ""):
+        try:
+            if path and os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+
+
+def _cleanup_days(key: str) -> int:
+    """Days stored for the cleanup (never below 1, so a wrong value cannot delete everything)."""
+    try:
+        return max(1, int(float(get_config(key, "30"))))
+    except ValueError:
+        return 30
+
+
+def run_auto_cleanup() -> Tuple[int, int, int]:
+    """Automatic cleanup configured in the Web GUI: deletes the recordings and the call records (with their audio and messages)
+    older than the stored days. Messages are matched by their own date, and the unread ones are always kept: only the buttons of
+    the Web GUI delete them. Returns (recordings deleted, records deleted, messages deleted)."""
+    now = datetime.datetime.now()
+    audio_cutoff = now - datetime.timedelta(days=_cleanup_days("auto_cleanup_audio_days"))
+    records_cutoff = (now - datetime.timedelta(days=_cleanup_days("auto_cleanup_records_days"))).strftime("%Y-%m-%d %H:%M:%S")
+    deleted_audio = deleted_records = deleted_messages = 0
+
+    recordings_dir = os.path.join(BASE_DIR, "recordings")
+    if os.path.isdir(recordings_dir):
+        for file_name in os.listdir(recordings_dir):
+            file_path = os.path.join(recordings_dir, file_name)
+            try:
+                if os.path.isfile(file_path) and datetime.datetime.fromtimestamp(os.path.getmtime(file_path)) < audio_cutoff:
+                    os.remove(file_path)
+                    deleted_audio += 1
+            except Exception:
+                pass
+
+    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+    try:
+        for call_id, audio_path, client_audio_path in conn.execute(
+                "SELECT id, audio_path, client_audio_path FROM calls WHERE date < ?", (records_cutoff,)).fetchall():
+            for path in (audio_path, client_audio_path):
+                if path:
+                    _remove_recording_files(path)
+            conn.execute("DELETE FROM calls WHERE id=?", (call_id,))
+            deleted_messages += conn.execute("DELETE FROM messages WHERE call_id=? AND is_read=1", (call_id,)).rowcount
+            deleted_records += 1
+        deleted_messages += conn.execute("DELETE FROM messages WHERE is_read=1 AND date || ' ' || time < ?", (records_cutoff,)).rowcount
+        for call_id, audio_path, client_audio_path in conn.execute("SELECT id, audio_path, client_audio_path FROM calls").fetchall():
+            if audio_path and not os.path.exists(audio_path):
+                conn.execute("UPDATE calls SET audio_path='' WHERE id=?", (call_id,))
+            if client_audio_path and not os.path.exists(client_audio_path):
+                conn.execute("UPDATE calls SET client_audio_path='' WHERE id=?", (call_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    return deleted_audio, deleted_records, deleted_messages
+
+
+async def auto_cleanup_loop() -> None:
+    """Runs the automatic cleanup when it is enabled in the Web GUI: at start and then every AUTO_CLEANUP_INTERVAL_SECONDS, never during a call."""
+    last_run = 0.0
+    while True:
+        try:
+            call_running = ACTIVE_ASSISTANT is not None and getattr(ACTIVE_ASSISTANT, "running", False)
+            if get_config("auto_cleanup_enabled", "false") == "true" and not call_running and time.time() - last_run >= AUTO_CLEANUP_INTERVAL_SECONDS:
+                last_run = time.time()
+                audio, records, messages = await asyncio.get_running_loop().run_in_executor(None, run_auto_cleanup)
+                print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Cleanup] Recordings deleted: {audio} | call records deleted: {records} | read messages deleted: {messages}{_R}")
+        except Exception as e:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Cleanup] The automatic cleanup failed: {e}{_R}")
+        await asyncio.sleep(AUTO_CLEANUP_CHECK_SECONDS)
+
+
 async def daemon_heartbeat_loop(main_loop: asyncio.AbstractEventLoop) -> None:
     """Periodically updates the daemon heartbeat in SQLite and checks for pause/stop signals from the GUI."""
     last_logged_state = "running"
@@ -6770,6 +7221,7 @@ if __name__ == "__main__":
     asyncio.set_event_loop(main_loop)
     main_loop.create_task(daemon_heartbeat_loop(main_loop))
     main_loop.create_task(bluetooth_watchdog_loop())
+    main_loop.create_task(auto_cleanup_loop())
 
     dbus_thread = threading.Thread(target=run_dbus_loop, args=(main_loop,), daemon=True)
     dbus_thread.start()

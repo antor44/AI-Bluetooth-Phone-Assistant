@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 3.8
+Version: 3.9
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -58,30 +58,38 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "3.8"
+APP_VERSION = "3.9"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
-GUI_SECTIONS: List[Tuple[str, str, str]] = [   # (key, translation key of the title, fallback title): the sections that can be hidden
-    ("call_log", "call_log_title", "📝 Call Log & Recordings"),
-    ("messages", "messages_inbox_title", "📬 Caller Messages"),
-    ("contacts", "ui_managed_contacts", "Managed contacts & wildcard rules:"),
-    ("daemon", "ui_daemon_control_title", "Switchboard & Linux Server Control"),
-    ("spam_filter", "ui_spam_filter_title", "🛡️ SPAM filter mode"),
-    ("system_update", "ui_update_title", "Linux system update"),
-    ("bluetooth", "ui_bt_title", "Phone Bluetooth connection"),
-    ("tor", "ui_tor_title", "Remote access (Tor)"),
-    ("cleanup", "ui_cleanup_title", "Auto-Cleanup Data"),
-    ("models", "ui_models_title", "🤖 Models in use"),
-    ("network_spam", "ui_spam_title", "🛡️ Network SPAM Protection"),
-    ("memory", "memory_title", "🧠 Call Memory & Category Rules"),
-    ("priority_keywords", "priority_keywords_title", "🚨 Priority Keywords"),
-    ("transcription", "transcription_mode_title", "🎙️ Transcription Mode"),
-    ("monitor", "monitor_mode_title", "🔊 PC Speaker Monitoring"),
-    ("audio", "audio_mode_title", "🎚️ Audio, Echo & Gemini 3.8 VAD Tuning"),
-    ("owner", "owner_settings_title", "👤 Owner"),
-    ("identity", "identity_title", "👤 Identity"),
+SECTION_ORDER_SETTING = "gui_section_order"      # Comma separated keys of the panel sections, in the order the user chose (each section only moves inside its own column)
+COLUMN_FIRST = "column_1"                         # Ids of the three columns of the page; on a narrow screen they are shown one below the other in this order
+COLUMN_SECOND = "column_2"
+COLUMN_THIRD = "column_3"
+GUI_COLUMNS: List[str] = [COLUMN_FIRST, COLUMN_SECOND, COLUMN_THIRD]
+COLUMNS_WITH_FIXED_HEADER = {COLUMN_THIRD}       # Columns that start with fixed elements (title and language menu): their first section is separated from them by a line
+GUI_SECTIONS: List[Tuple[str, str, str, str, bool]] = [   # (key, translation key of the title, fallback title, default column, only concerns calls answered by the AI): the sections that can be hidden and reordered; the list order is the default order
+    ("call_log", "call_log_title", "📝 Call Log & Recordings", COLUMN_FIRST, False),
+    ("messages", "messages_inbox_title", "📬 Caller Messages", COLUMN_SECOND, False),
+    ("contacts", "ui_managed_contacts", "Managed contacts & wildcard rules:", COLUMN_SECOND, False),
+    ("daemon", "ui_daemon_control_title", "Switchboard & Linux Server Control", COLUMN_THIRD, False),
+    ("spam_filter", "ui_spam_filter_title", "🛡️ SPAM filter mode", COLUMN_THIRD, False),
+    ("system_update", "ui_update_title", "Linux system update", COLUMN_THIRD, False),
+    ("bluetooth", "ui_bt_title", "Phone Bluetooth connection", COLUMN_THIRD, False),
+    ("tor", "ui_tor_title", "Remote access (Tor)", COLUMN_THIRD, False),
+    ("cleanup", "ui_cleanup_title", "Data Cleanup", COLUMN_THIRD, False),
+    ("wait_time", "wait_seconds_label", "Wait before answer:", COLUMN_THIRD, False),
+    ("models", "ui_models_title", "🤖 Models in use", COLUMN_THIRD, False),
+    ("network_spam", "ui_spam_title", "🛡️ Network SPAM Protection", COLUMN_THIRD, False),
+    ("memory", "memory_title", "🧠 Call Memory & Category Rules", COLUMN_THIRD, True),
+    ("priority_keywords", "priority_keywords_title", "🚨 Priority Keywords", COLUMN_THIRD, True),
+    ("transcription", "transcription_mode_title", "🎙️ Transcription Mode", COLUMN_THIRD, True),
+    ("monitor", "monitor_mode_title", "🔊 PC Speaker Monitoring", COLUMN_THIRD, True),
+    ("audio", "audio_mode_title", "🎚️ Audio, Echo & Gemini 3.8 VAD Tuning", COLUMN_THIRD, True),
+    ("owner", "owner_settings_title", "👤 Owner", COLUMN_THIRD, True),
+    ("identity", "identity_title", "👤 Identity", COLUMN_THIRD, True),
 ]
+AI_OPTION_SECTIONS = {section[0] for section in GUI_SECTIONS if section[4]}   # Greyed out while the SPAM filter mode leaves the AI without calls
 DB_BUSY_TIMEOUT_SECONDS = 15.0          # How long a SQLite connection waits for the lock held by the other process (daemon / Web GUI)
 DAEMON_HEARTBEAT_STALE_SECONDS = 45.0    # The daemon is shown as stopped only after this long without a heartbeat (the board is busy while it processes a finished call)
 BT_STATE_STALE_SECONDS = 60.0            # The daemon watchdog heartbeat older than this means the Bluetooth state is unknown
@@ -1007,7 +1015,9 @@ def init_db() -> None:
         "ALTER TABLE contacts ADD COLUMN mem_days INTEGER",
         "ALTER TABLE contacts ADD COLUMN greeting TEXT DEFAULT ''",
         "ALTER TABLE contacts ADD COLUMN phone_passthrough INTEGER DEFAULT 0",
-        "ALTER TABLE contacts ADD COLUMN greeting_mode TEXT DEFAULT ''"
+        "ALTER TABLE contacts ADD COLUMN greeting_mode TEXT DEFAULT ''",
+        "ALTER TABLE calls ADD COLUMN transcript_translated TEXT DEFAULT ''",
+        "ALTER TABLE messages ADD COLUMN message_original TEXT DEFAULT ''"
     ]:
         try:
             c.execute(alter_sql)
@@ -1029,6 +1039,10 @@ def init_db() -> None:
     if c.rowcount == 1:
         c.execute("UPDATE settings SET value=? WHERE key='vad_silence_duration_ms' AND value='900'", (str(DEFAULT_VAD_SILENCE_DURATION_MS),))
         c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='LOW'", (DEFAULT_VAD_START_SENSITIVITY,))
+    # Upgrade installs that still hold the previous start sensitivity default (HIGH): the new default interrupts her less. Other values are not touched
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v39_migrated', '1')")
+    if c.rowcount == 1:
+        c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='HIGH'", (DEFAULT_VAD_START_SENSITIVITY,))
 
     migrate_text_model_choice(conn)
 
@@ -1191,6 +1205,22 @@ def db_checkbox(label: str, config_key: str, widget_key: str, default_value: boo
             set_config(config_key, "true" if st.session_state[widget_key] else "false")
 
     return st.checkbox(label, key=widget_key, on_change=_save_value)
+
+
+def db_number(label: str, config_key: str, widget_key: str, default_value: str, **number_kwargs: Any) -> int:
+    """Integer input bound to a database setting through a stable widget key (same pattern as db_checkbox and db_slider):
+    the stored value is loaded when the browser session starts and written inside the on_change callback."""
+    if widget_key not in st.session_state:
+        try:
+            st.session_state[widget_key] = int(float(get_config(config_key, default_value)))
+        except ValueError:
+            st.session_state[widget_key] = int(float(default_value))
+
+    def _save_value() -> None:
+        if widget_key in st.session_state:
+            set_config(config_key, int(st.session_state[widget_key]))
+
+    return int(st.number_input(label, key=widget_key, on_change=_save_value, step=1, **number_kwargs))
 
 
 def db_choice(label: str, options: Any, config_key: str, widget_key: str, default_value: str, widget: str = "radio",
@@ -1558,6 +1588,41 @@ def alternatives_markdown(alts: List[Tuple[str, str]]) -> str:
     return "".join(f" :gray[| **{esc(label)}:** {esc(alt)}]" for label, alt in alts)
 
 
+def translation_key(text: str) -> str:
+    """Key of the translation of one transcript line in calls.transcript_translated (the daemon computes the same key): a short hash
+    of the normalized text of the line. A line edited by hand gets another key, so its old translation is no longer shown."""
+    normalized = " ".join(str(text or "").split()).lower()
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def load_line_translations(transcript_translated: Any) -> Dict[str, str]:
+    """Translations of the lines of a call: {translation_key: translated text}. Empty when the call has none."""
+    if not transcript_translated:
+        return {}
+    try:
+        lines = json.loads(transcript_translated).get("lines", {})
+    except Exception:
+        return {}
+    return {str(key): str(value) for key, value in lines.items()} if isinstance(lines, dict) else {}
+
+
+def transcript_table_markdown(rows: List[Tuple[str, str]], header_original: str, header_translation: str) -> str:
+    """The lines of a translated call as a two-column table: the original on the left and its translation on the right."""
+    def cell(value: str) -> str:
+        return str(value).replace("|", "\\|").replace("\n", " ")
+    table = [f"| {cell(header_original)} | {cell(header_translation)} |", "| --- | --- |"]
+    table.extend(f"| {cell(original)} | {cell(translation)} |" for original, translation in rows)
+    return "\n".join(table)
+
+
+def render_pending_transcript(pending_lines: List[str], pending_rows: List[Tuple[str, str]], header_original: str, header_translation: str) -> None:
+    """Draws the transcript lines gathered so far: a table when the call has translations, a single text otherwise."""
+    if pending_rows:
+        st.markdown(transcript_table_markdown(pending_rows, header_original, header_translation))
+    elif pending_lines:
+        st.markdown("\n\n".join(pending_lines))
+
+
 def audio_mime_type(audio_path: str) -> str:
     """Returns the MIME type used to play a call recording."""
     return "audio/mpeg" if audio_path.lower().endswith(".mp3") else "audio/wav"
@@ -1805,6 +1870,26 @@ st.markdown("""
         flex: 0 0 auto !important;
     }
     [class*="st-key-phrase_"] button {
+        min-width: 2rem !important;
+        min-height: 2rem !important;
+        padding: 0 0.4rem !important;
+        line-height: 1 !important;
+    }
+    /* Section selector: checkbox and the two arrows on the same line (any width) */
+    [class*="st-key-sectionorder_"] [data-testid="stHorizontalBlock"] {
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        gap: 0.25rem !important;
+    }
+    [class*="st-key-sectionorder_"] [data-testid="stColumn"] {
+        min-width: 0 !important;
+        width: auto !important;
+        flex: 0 0 auto !important;
+    }
+    [class*="st-key-sectionorder_"] [data-testid="stColumn"]:first-child {
+        flex: 1 1 0 !important;
+    }
+    [class*="st-key-sectionorder_"] button {
         min-width: 2rem !important;
         min-height: 2rem !important;
         padding: 0 0.4rem !important;
@@ -2106,39 +2191,124 @@ def section_visible(section_key: str) -> bool:
     return section_key not in hidden_sections()
 
 
+def ordered_section_keys(column_id: str) -> List[str]:
+    """Keys of the sections of one column in the order the user chose. A section without a saved position (new, or never moved) goes after the saved ones in its default order."""
+    column_keys = [section[0] for section in GUI_SECTIONS if section[3] == column_id]
+    saved_keys = [key for key in get_config(SECTION_ORDER_SETTING, "").split(",") if key in column_keys]
+    ordered = list(dict.fromkeys(saved_keys))
+    return ordered + [key for key in column_keys if key not in ordered]
+
+
+def save_column_order(column_id: str, column_order: List[str]) -> None:
+    """Saves the order of one column together with the current order of the other columns."""
+    full_order: List[str] = []
+    for other_column in GUI_COLUMNS:
+        full_order.extend(column_order if other_column == column_id else ordered_section_keys(other_column))
+    set_config(SECTION_ORDER_SETTING, ",".join(full_order))
+
+
+def move_section_callback(column_id: str, section_key: str, step: int) -> None:
+    """Moves a section one place up (-1) or down (+1) inside its own column."""
+    column_order = ordered_section_keys(column_id)
+    if section_key not in column_order:
+        return
+    position = column_order.index(section_key)
+    target = position + step
+    if not 0 <= target < len(column_order):
+        return
+    column_order[position], column_order[target] = column_order[target], column_order[position]
+    save_column_order(column_id, column_order)
+
+
 def render_section_selector() -> None:
-    """Collapsed panel where the user chooses which sections of the page are shown. Nothing is erased: a hidden section keeps its settings."""
+    """Collapsed panel where the user chooses which sections of the page are shown and in which order inside each column. Nothing is erased: a hidden section keeps its settings."""
     def _section_key(key: str) -> str:
         return f"chk_section_{key}"
 
-    for key, _, _ in GUI_SECTIONS:
-        if _section_key(key) not in st.session_state:
-            st.session_state[_section_key(key)] = section_visible(key)
+    for section in GUI_SECTIONS:
+        if _section_key(section[0]) not in st.session_state:
+            st.session_state[_section_key(section[0])] = section_visible(section[0])
 
     def _save_sections() -> None:
-        hidden = [key for key, _, _ in GUI_SECTIONS if not st.session_state.get(_section_key(key), True)]
+        hidden = [section[0] for section in GUI_SECTIONS if not st.session_state.get(_section_key(section[0]), True)]
         set_config(HIDDEN_SECTIONS_SETTING, ",".join(hidden))
 
     def _show_all() -> None:
-        for key, _, _ in GUI_SECTIONS:
-            st.session_state[_section_key(key)] = True
+        for section in GUI_SECTIONS:
+            st.session_state[_section_key(section[0])] = True
         set_config(HIDDEN_SECTIONS_SETTING, "")
 
+    def _reset_order() -> None:
+        set_config(SECTION_ORDER_SETTING, "")
+
+    section_titles = {section[0]: (section[1], section[2]) for section in GUI_SECTIONS}
     hidden_count = len(hidden_sections())
     title = trans.get("ui_sections_title", "👁️ Visible sections")
     if hidden_count:
         title = f"{title} ({trans.get('ui_sections_hidden_count', '{n} hidden').format(n=hidden_count)})"
     with st.expander(title, expanded=False):
-        st.caption(trans.get("ui_sections_help", "Hide the sections you do not use: the page loads faster, especially on the phone. Nothing is erased; the settings of a hidden section are kept."))
-        for key, title_key, fallback in GUI_SECTIONS:
-            st.checkbox(trans.get(title_key, fallback).strip().rstrip(":"), key=_section_key(key), on_change=_save_sections)
+        st.caption(trans.get("ui_sections_help", "Hide the sections you do not use and move the others up or down inside their column. Column 1 is the left one; on the phone the columns are shown one below the other in this order. The page loads faster with fewer sections. Nothing is erased; the settings of a hidden section are kept."))
+        for column_number, column_id in enumerate(GUI_COLUMNS, start=1):
+            st.markdown(f"**{trans.get('ui_sections_column', 'Column {n}').format(n=column_number)}**")
+            column_order = ordered_section_keys(column_id)
+            for position, section_key in enumerate(column_order):
+                title_key, fallback = section_titles[section_key]
+                with st.container(key=f"sectionorder_{section_key}"):
+                    col_check, col_up, col_down = st.columns([6, 1, 1])
+                    with col_check:
+                        st.checkbox(trans.get(title_key, fallback).strip().rstrip(":"), key=_section_key(section_key), on_change=_save_sections)
+                    with col_up:
+                        st.button("▲", key=f"sectionup_{section_key}", disabled=position == 0, on_click=move_section_callback, args=(column_id, section_key, -1),
+                                  help=trans.get("ui_section_move_up", "Move up in its column"))
+                    with col_down:
+                        st.button("▼", key=f"sectiondown_{section_key}", disabled=position >= len(column_order) - 1, on_click=move_section_callback, args=(column_id, section_key, 1),
+                                  help=trans.get("ui_section_move_down", "Move down in its column"))
         st.button(trans.get("ui_btn_show_all_sections", "↩️ Show all sections"), key="btn_show_all_sections", on_click=_show_all, disabled=hidden_count == 0)
+        st.button(trans.get("ui_btn_reset_section_order", "↩️ Restore the original order"), key="btn_reset_section_order", on_click=_reset_order, disabled=not get_config(SECTION_ORDER_SETTING, "").strip())
 
 
 spam_filter_on = get_config("spam_filter_mode", "false") == "true"
 spam_filter_unknown = get_config("spam_filter_unknown", SPAM_FILTER_UNKNOWN_CHOICES[0])
 spam_filter_ai = spam_filter_on and spam_filter_unknown == "ai"
 ai_options_inactive = spam_filter_on and not spam_filter_ai   # In SPAM filter mode the AI answers nobody (or only unknown numbers): its options do nothing
+
+SECTION_RENDERERS: Dict[str, Any] = {}   # Section key -> function that draws it; filled by register_section while the page is built
+
+
+def register_section(section_key: str):
+    """Decorator: registers the function that draws one section of the page (it is called by render_column_sections, in the order the user chose)."""
+    def decorator(render_function):
+        SECTION_RENDERERS[section_key] = render_function
+        return render_function
+    return decorator
+
+
+def render_column_sections(column_id: str) -> None:
+    """Draws the visible sections of one column in the order the user chose, with a line between them. A hidden section is skipped (its code does not run).
+    The options that only concern calls answered by the AI are greyed out, not changed, while the SPAM filter mode leaves the AI without calls."""
+    is_first = True
+    inactive_note_shown = False
+    for section_key in ordered_section_keys(column_id):
+        render_function = SECTION_RENDERERS.get(section_key)
+        if render_function is None or not section_visible(section_key):
+            continue
+        if not is_first or column_id in COLUMNS_WITH_FIXED_HEADER:
+            st.write("---")
+        is_first = False
+        if ai_options_inactive and section_key in AI_OPTION_SECTIONS:
+            if not inactive_note_shown:
+                st.markdown("<style>div[class*='st-key-ai_options_zone']{opacity:0.4;pointer-events:none;filter:grayscale(1);}</style>", unsafe_allow_html=True)
+                st.info(trans.get("ui_spam_filter_inactive_note", "🛡️ SPAM filter mode is on and the AI answers nobody, so the greyed-out options do nothing now. They keep their values and work again when you turn the mode off or let the AI answer the unknown numbers."))
+                inactive_note_shown = True
+            try:
+                ai_options_zone = st.container(key=f"ai_options_zone_{section_key}")
+            except TypeError:   # Streamlit without container keys: the options stay usable, only the note above is shown
+                ai_options_zone = st.container()
+            with ai_options_zone:
+                render_function()
+        else:
+            render_function()
+
 
 
 def format_local_time(epoch: float) -> str:
@@ -2264,7 +2434,8 @@ col1, col2, col3 = st.columns([1.45, 1.15, 1.25])
 # COLUMN 1: CALL LOG & RECORDINGS
 # =============================================================================
 with col1:
-    if section_visible("call_log"):
+    @register_section("call_log")
+    def _render_section_call_log():
         st.subheader(trans.get("call_log_title", "📝 Call Log & Recordings"))
         show_system_msg = st.checkbox(
             trans.get("show_system_msg_label", "Show system messages"),
@@ -2281,7 +2452,7 @@ with col1:
         total_calls = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
         calls_page = clamp_page("calls_page", total_calls, CALLS_PAGE_SIZE)
         calls = conn.execute(
-            "SELECT id, number, date, spam_score, transcript, audio_path, client_audio_path, tag, client_name, company, summary "
+            "SELECT id, number, date, spam_score, transcript, audio_path, client_audio_path, tag, client_name, company, summary, transcript_translated "
             "FROM calls ORDER BY id DESC LIMIT ? OFFSET ?",
             (CALLS_PAGE_SIZE, calls_page * CALLS_PAGE_SIZE)
         ).fetchall()
@@ -2289,7 +2460,8 @@ with col1:
 
         if calls:
             for call in calls:
-                id_call, number, date, spam_score, transcript, audio_path, client_audio_path, tag, client_name, company, summary = call
+                id_call, number, date, spam_score, transcript, audio_path, client_audio_path, tag, client_name, company, summary, transcript_translated = call
+                line_translations = load_line_translations(transcript_translated)
 
                 in_progress_str = trans.get("ui_in_progress", "IN PROGRESS")
                 if tag and tag.strip() == in_progress_str:
@@ -2318,6 +2490,9 @@ with col1:
                     # controls (several widgets per phrase) are built only while this switch is on.
                     edit_mode = st.toggle(trans.get("ui_toggle_edit_phrases", "Edit phrases"), key=f"edit_mode_{id_call}")
                     pending_lines: List[str] = []
+                    pending_rows: List[Tuple[str, str]] = []
+                    header_original = trans.get("ui_translation_original", "Original")
+                    header_translation = trans.get("ui_translation_main", "Translation")
 
                     blocks_raw = [b.strip() for b in (transcript or "").split("\n\n") if b.strip()]
                     edit_key = f"edit_phrase_{id_call}"
@@ -2347,6 +2522,7 @@ with col1:
 
                         main_text, alt_texts = split_alternative_texts(pure_text) if (is_user or is_assistant) else (pure_text, [])
                         shown_text = main_text + alternatives_markdown(alt_texts)
+                        translated_text = line_translations.get(translation_key(main_text), "") if (is_user or is_assistant) else ""
                         alt_suffix = "".join(f" | [{label_alt}]: {text_alt}" for label_alt, text_alt in alt_texts)
 
                         if is_user:
@@ -2355,9 +2531,9 @@ with col1:
                         elif is_assistant:
                             prefix_md = f"📞 {ts_str} **[{current_assistant_name}]:**"
                         else:
-                            if pending_lines:
-                                st.markdown("\n\n".join(pending_lines))
-                                pending_lines = []
+                            render_pending_transcript(pending_lines, pending_rows, header_original, header_translation)
+                            pending_lines = []
+                            pending_rows = []
                             m_filtered = re.match(r"^🔇\s*\[(\d{2}:\d{2}:\d{2})\]:\s*\[FILTERED:\s*([^\]]*)\]:\s*(.*)", block, re.DOTALL)
                             if m_filtered:
                                 st.caption(f"🔇 [{m_filtered.group(1)}] **{trans.get('ui_filtered_label', 'Filtered')}** ({m_filtered.group(2).strip()}): {m_filtered.group(3).strip()}")
@@ -2370,7 +2546,10 @@ with col1:
                             continue
 
                         if not edit_mode:
-                            pending_lines.append(f"{prefix_md} {shown_text}")
+                            if line_translations:
+                                pending_rows.append((f"{prefix_md} {shown_text}", translated_text))
+                            else:
+                                pending_lines.append(f"{prefix_md} {shown_text}")
                             continue
 
                         with st.container(key=f"phrase_{id_call}_{idx_b}"):
@@ -2403,6 +2582,8 @@ with col1:
                                 col_txt, col_edit, col_del = st.columns([6, 0.55, 0.55])
                                 with col_txt:
                                     st.markdown(f"{prefix_md} {shown_text}")
+                                    if translated_text:
+                                        st.caption(f"↳ {translated_text}")
                                 with col_edit:
                                     if st.button("✏️", key=f"edit_btn_{id_call}_{idx_b}"):
                                         st.session_state[edit_key] = idx_b
@@ -2434,8 +2615,7 @@ with col1:
                                                 st.session_state[del_confirm_key] = False
                                                 st.rerun()
 
-                    if pending_lines:
-                        st.markdown("\n\n".join(pending_lines))
+                    render_pending_transcript(pending_lines, pending_rows, header_original, header_translation)
 
                     # Two players side by side: the stereo conversation, and the caller track alone. The caller track is
                     # saved before any noise filtering, so it still holds the noise / TV / speech that was filtered out.
@@ -2584,14 +2764,17 @@ with col1:
         else:
             st.info(trans.get("ui_no_calls", "No calls recorded yet."))
 
+    render_column_sections(COLUMN_FIRST)
+
 # =============================================================================
 # COLUMN 2: CALLER MESSAGES INBOX & CONTACT FILTERS / WILDCARDS
 # =============================================================================
 with col2:
-    if section_visible("messages"):
+    @register_section("messages")
+    def _render_section_messages():
         conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
         messages_rows = conn.execute(
-            "SELECT id, call_id, number, date, time, caller_name, message_text, is_read "
+            "SELECT id, call_id, number, date, time, caller_name, message_text, is_read, message_original "
             "FROM messages ORDER BY id DESC"
         ).fetchall()
         conn.close()
@@ -2620,13 +2803,15 @@ with col2:
                 messages_page = clamp_page("messages_page", len(filtered_msgs), MESSAGES_PAGE_SIZE)
                 messages_start = messages_page * MESSAGES_PAGE_SIZE
                 for msg in filtered_msgs[messages_start:messages_start + MESSAGES_PAGE_SIZE]:
-                    msg_id, msg_call_id, msg_num, msg_date, msg_time, msg_caller, msg_text, msg_read = msg
+                    msg_id, msg_call_id, msg_num, msg_date, msg_time, msg_caller, msg_text, msg_read, msg_original = msg
                     status_icon = "🟢" if msg_read == 0 else "✅"
                     header_label = f"{status_icon} [{msg_date} {msg_time}] {msg_caller or msg_num} ({msg_num})"
                     with st.expander(header_label, expanded=(msg_read == 0)):
                         st.markdown(f"**{trans.get('ui_message_date_time', 'Date & Exact Time:')}** `{msg_date} {msg_time}`")
                         st.markdown(f"**{trans.get('ui_caller_name', 'Caller Name:')}** {msg_caller or '-'} | **📞** `{msg_num}`")
                         st.write(msg_text)
+                        if msg_original:
+                            st.caption(f"{trans.get('ui_message_original_label', 'Original:')} {msg_original}")
                         mc1, mc2 = st.columns(2)
                         with mc1:
                             toggle_label = trans.get("ui_btn_mark_read", "✓ Mark Read") if msg_read == 0 else trans.get("ui_btn_mark_unread", "✉️ Mark Unread")
@@ -2648,9 +2833,8 @@ with col2:
             else:
                 st.caption(trans.get("ui_no_messages", "No saved caller messages yet."))
 
-    if section_visible("contacts"):
-        st.write("---")
-
+    @register_section("contacts")
+    def _render_section_contacts():
         st.subheader(trans.get("ui_managed_contacts", "Managed contacts & wildcard rules:"))
         if spam_filter_on:
             st.info(trans.get("ui_spam_filter_contacts_note", "SPAM filter mode is on: every number of the whitelist stays on the phone and the blacklist still rejects. The instructions, greeting, memory and phone options of each rule are kept but not used until you turn the mode off."))
@@ -2786,6 +2970,8 @@ with col2:
                 st.success(trans.get("ui_toast_saved", "Saved successfully"))
                 st.rerun()
 
+    render_column_sections(COLUMN_SECOND)
+
 # =============================================================================
 # COLUMN 3: SYSTEM CONTROLS & ASSISTANT SETTINGS
 # =============================================================================
@@ -2807,9 +2993,8 @@ with col3:
     if st.session_state.pending_lang:
         confirm_language_dialog()
 
-    if section_visible("daemon"):
-        st.write("---")
-
+    @register_section("daemon")
+    def _render_section_daemon():
         # --- DAEMON CONTROLS & FULL LINUX SERVER REBOOT (WITH SUDO PASSWORD INPUT) ---
         st.markdown(f"**🎛️ {trans.get('ui_daemon_control_title', 'Switchboard & Linux Server Control')}**")
         with st.container(border=True):
@@ -2919,45 +3104,44 @@ with col3:
                         st.session_state.confirm_server_reboot = False
                         st.rerun()
 
-    if section_visible("spam_filter"):
-        st.write("---")
-
+    @register_section("spam_filter")
+    def _render_section_spam_filter():
         # --- SPAM FILTER MODE ---
         render_spam_filter_panel()
 
-    if section_visible("system_update"):
-        st.write("---")
-
+    @register_section("system_update")
+    def _render_section_system_update():
         # --- LINUX SYSTEM UPDATE (apt update + upgrade, with live output) ---
         st.markdown(f"**🛠️ {trans.get('ui_update_title', 'Linux system update')}**")
         render_system_update_panel()
 
-    if section_visible("bluetooth"):
-        st.write("---")
-
+    @register_section("bluetooth")
+    def _render_section_bluetooth():
         # --- PHONE BLUETOOTH LINK: STATUS & ERROR COUNTERS (reconnection handled by the daemon) ---
         st.markdown(f"**📶 {trans.get('ui_bt_title', 'Phone Bluetooth connection')}**")
         render_bluetooth_panel()
 
-    if section_visible("tor"):
-        st.write("---")
-
+    @register_section("tor")
+    def _render_section_tor():
         # --- REMOTE ACCESS: PRIVATE TOR ONION SERVICE (switch handled by the daemon) ---
         st.markdown(f"**🧅 {trans.get('ui_tor_title', 'Remote access (Tor)')}**")
         render_tor_panel()
 
-    if section_visible("cleanup"):
-        st.write("---")
-
-        # --- AUTO-CLEANUP DATA ---
-        st.markdown(f"**🗑️ {trans.get('ui_cleanup_title', 'Auto-Cleanup Data')}**")
+    @register_section("cleanup")
+    def _render_section_cleanup():
+        # --- DATA CLEANUP (manual buttons and automatic daily cleanup done by the switchboard) ---
+        st.markdown(f"**🗑️ {trans.get('ui_cleanup_title', 'Data Cleanup')}**")
         with st.container(border=True):
+            st.caption(trans.get("ui_cleanup_intro", "The two numbers set how many days of data are kept. The buttons delete right now; the checkbox makes the switchboard do it by itself once a day."))
+            db_checkbox(trans.get("ui_cleanup_auto_label", "Clean up automatically once a day"), "auto_cleanup_enabled", "cleanup_auto_enabled")
+            st.caption(trans.get("ui_cleanup_auto_help", "Runs when the switchboard starts and then every 24 hours, never during a call. Unread messages are always kept; only the buttons below delete them."))
             cl1, cl2 = st.columns(2)
             with cl1:
-                days_audio = st.number_input(
+                days_audio = db_number(
                     trans.get("ui_cleanup_audio_label", "Delete audio older than (days):"),
-                    min_value=1, max_value=3650, value=30, step=1, key="cleanup_audio_days"
+                    "auto_cleanup_audio_days", "cleanup_audio_days", "30", min_value=1, max_value=3650
                 )
+                st.caption(trans.get("ui_cleanup_audio_help", "Deletes only the audio files. The call records and their transcripts stay."))
                 if st.button(trans.get("ui_cleanup_audio_btn", "🗑️ Delete Audio"), key="btn_cleanup_audio"):
                     cutoff_audio = datetime.datetime.now() - datetime.timedelta(days=int(days_audio))
                     recs_dir = os.path.join(BASE_DIR, "recordings")
@@ -2987,10 +3171,11 @@ with col3:
                     st.rerun()
 
             with cl2:
-                days_records = st.number_input(
+                days_records = db_number(
                     trans.get("ui_cleanup_records_label", "Delete records older than (days):"),
-                    min_value=1, max_value=3650, value=30, step=1, key="cleanup_record_days"
+                    "auto_cleanup_records_days", "cleanup_record_days", "30", min_value=1, max_value=3650
                 )
+                st.caption(trans.get("ui_cleanup_records_help", "Deletes the call records, their transcripts and audio, and the messages older than that, read or not."))
                 if st.button(trans.get("ui_cleanup_records_btn", "❌ Delete Records"), key="btn_cleanup_records"):
                     cutoff_rec = datetime.datetime.now() - datetime.timedelta(days=int(days_records))
                     conn_cl = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
@@ -3010,12 +3195,15 @@ with col3:
                         conn_cl.execute("DELETE FROM calls WHERE id=?", (rid,))
                         conn_cl.execute("DELETE FROM messages WHERE call_id=?", (rid,))
                         deleted_recs += 1
+                    # Messages have their own date: also delete the old ones whose call no longer exists or was already removed
+                    conn_cl.execute("DELETE FROM messages WHERE date || ' ' || time < ?", (cutoff_rec.strftime("%Y-%m-%d %H:%M:%S"),))
                     conn_cl.commit()
                     conn_cl.close()
                     st.toast(trans.get("ui_cleanup_records_done", "Records deleted: {count}").format(count=deleted_recs))
                     st.rerun()
 
             st.write("")
+            st.caption(trans.get("ui_cleanup_all_help", "Empties the call log, the messages and the recordings. It cannot be undone."))
             if st.button(trans.get("ui_cleanup_all_btn", "🔥 Delete ALL Records and Recordings"), key="btn_cleanup_all", use_container_width=True):
                 recs_dir = os.path.join(BASE_DIR, "recordings")
                 deleted_all_audio = 0
@@ -3048,22 +3236,23 @@ with col3:
                 st.toast(trans.get("ui_cleanup_all_done", "All records ({records}) and recordings ({audio}) deleted.").format(records=deleted_all_recs, audio=deleted_all_audio))
                 st.rerun()
 
-    st.write("---")
-    db_slider(
-        trans.get("wait_seconds_label", "Wait before answer:"),
-        "wait_seconds", "slider_wait_seconds", "5", int,
-        min_value=0, max_value=15, disabled=ai_options_inactive
-    )
+    @register_section("wait_time")
+    def _render_section_wait_time():
+        db_slider(
+            trans.get("wait_seconds_label", "Wait before answer:"),
+            "wait_seconds", "slider_wait_seconds", "5", int,
+            min_value=0, max_value=15, disabled=ai_options_inactive
+        )
 
     # --- MODELS IN USE ---
-    if section_visible("models"):
-        st.write("---")
+    @register_section("models")
+    def _render_section_models():
         st.subheader(trans.get("ui_models_title", "🤖 Models in use"))
         render_models_panel()
 
     # --- NETWORK SPAM PROTECTION, CACHE & LIVE AI TESTER ---
-    if section_visible("network_spam"):
-        st.write("---")
+    @register_section("network_spam")
+    def _render_section_network_spam():
         st.subheader(trans.get("ui_spam_title", "🛡️ Network SPAM Protection"))
         current_spam = get_config("auto_block_spam", "false") == "true"
         block_spam_chk = st.checkbox(trans.get("auto_block_spam_label", "Auto hang up Spam"), value=current_spam, disabled=spam_filter_on)
@@ -3147,19 +3336,10 @@ with col3:
                     except Exception as e:
                         st.error(trans.get("ui_spam_test_failed", "Failed: {url} -> {error}").format(url=formatted_url, error=e))
 
-    # --- OPTIONS THAT ONLY CONCERN CALLS ANSWERED BY THE AI: greyed out (not changed) while the SPAM filter mode leaves the AI without calls ---
-    if ai_options_inactive:
-        st.markdown("<style>div[class*='st-key-ai_options_zone']{opacity:0.4;pointer-events:none;filter:grayscale(1);}</style>", unsafe_allow_html=True)
-        st.info(trans.get("ui_spam_filter_inactive_note", "🛡️ SPAM filter mode is on and the AI answers nobody, so the options below do nothing now. They keep their values and work again when you turn the mode off or let the AI answer the unknown numbers."))
-        try:
-            ai_options_zone = st.container(key="ai_options_zone")
-        except TypeError:   # Streamlit without container keys: the options stay usable, only the note above is shown
-            ai_options_zone = st.container()
-        ai_options_zone.__enter__()
 
     # --- CONFIGURABLE CONTEXT MEMORY & SUMMARIES ---
-    if section_visible("memory"):
-        st.write("---")
+    @register_section("memory")
+    def _render_section_memory():
         st.subheader(trans.get("memory_title", "🧠 Call Memory & Category Rules"))
 
         mem_mode_opts = ["priority", "disabled", "only_categories", "only_numbers", "only_global"]
@@ -3285,6 +3465,46 @@ with col3:
             st.session_state[new_category_input_key] = ""
             st.session_state[category_feedback_key] = ("created", typed_name)
 
+        category_widget_prefixes = ("cat", "kw", "days", "calls", "chars", "wait", "prompt", "greeting", "greeting_mode")
+
+        def purge_category_widget_state() -> None:
+            """Forgets what the category fields hold, so that after the list changes (a category moved or deleted) every field is
+            drawn again from the saved rules: the fields are tied to the position of the category, and a kept value would show the
+            data of another category in that position."""
+            for position in range(len(rules) + 1):
+                for prefix in category_widget_prefixes:
+                    st.session_state.pop(f"{prefix}_{position}_{current_lang}", None)
+
+        def move_category_callback(from_index: int, to_index: int) -> None:
+            """Swaps two categories (their order is their priority) and saves the list. What is typed in the fields of every category is saved too."""
+            try:
+                saved_rules = json.loads(get_config("memory_rules", "[]"))
+            except Exception:
+                saved_rules = []
+            if not (0 <= from_index < len(saved_rules) and 0 <= to_index < len(saved_rules)):
+                return
+            rules_now: List[Dict[str, Any]] = []
+            for position, saved_rule in enumerate(saved_rules):
+                suffix = f"{position}_{current_lang}"
+                if f"cat_{suffix}" in st.session_state:
+                    rules_now.append({
+                        "category": st.session_state.get(f"cat_{suffix}", saved_rule.get("category", "")),
+                        "keywords": [p.strip().lower() for p in str(st.session_state.get(f"kw_{suffix}", "")).split(",") if p.strip()],
+                        "days": st.session_state.get(f"days_{suffix}", saved_rule.get("days", 7)),
+                        "calls": st.session_state.get(f"calls_{suffix}", saved_rule.get("calls", 0)),
+                        "chars": st.session_state.get(f"chars_{suffix}", saved_rule.get("chars", 0)),
+                        "wait_seconds": st.session_state.get(f"wait_{suffix}", saved_rule.get("wait_seconds", 120)),
+                        "prompt": str(st.session_state.get(f"prompt_{suffix}", "")).strip(),
+                        "greeting": str(st.session_state.get(f"greeting_{suffix}", "")).strip(),
+                        "greeting_mode": st.session_state.get(f"greeting_mode_{suffix}", saved_rule.get("greeting_mode", ""))
+                    })
+                else:
+                    rules_now.append(saved_rule)
+            rules_now[from_index], rules_now[to_index] = rules_now[to_index], rules_now[from_index]
+            set_config("memory_rules", json.dumps(rules_now, ensure_ascii=False))
+            purge_category_widget_state()
+            st.session_state[open_category_key] = str(rules_now[to_index].get("category", "")).strip().lower()
+
         st.text_input(trans.get("add_category_label", "Add category:"), key=new_category_input_key)
         st.button(trans.get("create_category_btn", "+ Create"), on_click=create_category_callback)
 
@@ -3298,6 +3518,9 @@ with col3:
             else:
                 st.warning(trans.get("ui_cat_duplicate", "A category named '{name}' already exists.").format(name=feedback_name))
 
+        if len(rules) > 1:
+            st.caption(trans.get("ui_cat_order_help", ""))
+
         for idx, rule in enumerate(rules):
             widget_suffix = f"{idx}_{current_lang}"
             rule_category = rule.get("category", "Unknown")
@@ -3307,7 +3530,7 @@ with col3:
             rule_calls = int(rule.get("calls", 0) or 0)
             rule_chars = int(rule.get("chars", 0) or 0)
 
-            with st.expander(f"📁 {rule_category}", expanded=str(rule_category).strip().lower() == st.session_state.get(open_category_key)):
+            with st.expander(f"📁 {idx + 1}. {rule_category}", expanded=str(rule_category).strip().lower() == st.session_state.get(open_category_key)):
                 new_cat_title = st.text_input(trans.get("ui_cat_name", "Category Name:"), value=rule_category, key=f"cat_{widget_suffix}")
                 keywords_val = st.text_input(trans.get("ui_cat_keywords", "Keywords:"), value=", ".join(rule_keywords), key=f"kw_{widget_suffix}")
                 days_val = st.number_input(trans.get("ui_cat_days", "Days:"), min_value=1, value=rule_days, key=f"days_{widget_suffix}")
@@ -3331,17 +3554,26 @@ with col3:
                     "greeting_mode": greeting_mode_val
                 }
 
-                if st.button("🗑️", key=f"delcat_{widget_suffix}"):
-                    rules.pop(idx)
-                    set_config("memory_rules", json.dumps(rules, ensure_ascii=False))
-                    st.rerun()
+                col_cat_up, col_cat_down, col_cat_del = st.columns(3)
+                with col_cat_up:
+                    st.button("▲", key=f"catup_{widget_suffix}", disabled=idx == 0, on_click=move_category_callback, args=(idx, idx - 1),
+                              help=trans.get("ui_cat_move_up", "Move up (higher priority)"))
+                with col_cat_down:
+                    st.button("▼", key=f"catdown_{widget_suffix}", disabled=idx >= len(rules) - 1, on_click=move_category_callback, args=(idx, idx + 1),
+                              help=trans.get("ui_cat_move_down", "Move down (lower priority)"))
+                with col_cat_del:
+                    if st.button("🗑️", key=f"delcat_{widget_suffix}"):
+                        rules.pop(idx)
+                        set_config("memory_rules", json.dumps(rules, ensure_ascii=False))
+                        purge_category_widget_state()
+                        st.rerun()
 
         if st.button(trans.get("save_memory_btn", "💾 Save Category Config")):
             set_config("memory_rules", json.dumps(rules, ensure_ascii=False))
             st.success(trans.get("ui_toast_saved", "Saved successfully"))
 
-    if section_visible("priority_keywords"):
-        st.write("---")
+    @register_section("priority_keywords")
+    def _render_section_priority_keywords():
         st.subheader(trans.get("priority_keywords_title", "🚨 Priority Keywords"))
         current_kw = get_config("priority_keywords", "")
         new_kw = st.text_area(trans.get("priority_keywords_desc", "Keywords:"), value=current_kw)
@@ -3349,8 +3581,8 @@ with col3:
             set_config("priority_keywords", new_kw)
 
     # --- TRANSCRIPTION MODE & WHISPER MODEL DOWNLOADER ---
-    if section_visible("transcription"):
-        st.write("---")
+    @register_section("transcription")
+    def _render_section_transcription():
         st.subheader(trans.get("transcription_mode_title", "🎙️ Transcription Mode"))
         st.caption(trans.get("gemini_live_trans_note", "ℹ️ Gemini 3.8 Live already transcribes calls natively in real time. Local Whisper.cpp is optional."))
 
@@ -3476,8 +3708,8 @@ with col3:
                         st.error(status_msg)
 
     # --- PC SPEAKER MONITORING ---
-    if section_visible("monitor"):
-        st.write("---")
+    @register_section("monitor")
+    def _render_section_monitor():
         st.subheader(trans.get("monitor_mode_title", "🔊 PC Speaker Monitoring"))
         monitor_mode_opts = ["none", "both", "caller", "assistant"]
         monitor_mode_labels = trans.get("monitor_mode_opts_labels", {
@@ -3507,8 +3739,8 @@ with col3:
         st.caption(trans.get("allow_pc_mic_desc", "PC microphone is isolated to prevent leakage and echo."))
 
     # --- GEMINI 3.8 LIVE AUDIO & VAD TUNING PANEL ---
-    if section_visible("audio"):
-        st.write("---")
+    @register_section("audio")
+    def _render_section_audio():
         with st.expander(trans.get("audio_mode_title", "🎚️ Audio, Echo & Gemini 3.8 VAD Tuning"), expanded=False):
 
             current_echo = get_config("software_echo_suppression", "false") == "true"
@@ -3537,6 +3769,21 @@ with col3:
                 "and the old conversation is summarized, so a long call is not cut. With this off, the call is cut when Google closes the connection. "
                 "Whatever you choose, no call lasts more than {minutes} minutes."
             ).replace("{minutes}", str(int(CALL_MAX_TOTAL_SECONDS // 60))))
+
+            db_checkbox(trans.get("noise_warning_label", "Warn the caller when the line has noise or echo"), "noise_warning_enabled", "chk_noise_warning", False)
+            st.caption(trans.get("noise_warning_help", ""))
+            if get_config("noise_warning_enabled", "false") == "true":
+                nw1, nw2 = st.columns(2)
+                with nw1:
+                    db_slider(trans.get("noise_warning_events_label", "Interruptions without speech needed:"), "noise_warning_events", "slider_noise_warning_events",
+                              DEFAULTS["settings"]["noise_warning_events"], int, min_value=2, max_value=10, step=1)
+                    db_slider(trans.get("noise_warning_confirm_label", "Seconds to wait for speech after an interruption:"), "noise_warning_confirm_seconds", "slider_noise_warning_confirm",
+                              DEFAULTS["settings"]["noise_warning_confirm_seconds"], int, min_value=3, max_value=30, step=1)
+                with nw2:
+                    db_slider(trans.get("noise_warning_window_label", "Time window (seconds):"), "noise_warning_window_seconds", "slider_noise_warning_window",
+                              DEFAULTS["settings"]["noise_warning_window_seconds"], int, min_value=20, max_value=300, step=10)
+                    db_slider(trans.get("noise_warning_min_words_label", "Words that count as caller speech:"), "noise_warning_min_words", "slider_noise_warning_min_words",
+                              DEFAULTS["settings"]["noise_warning_min_words"], int, min_value=1, max_value=8, step=1)
 
             av1, av2 = st.columns(2)
             with av1:
@@ -3589,8 +3836,8 @@ with col3:
                 )
 
     # --- OWNER & IDENTITY CONFIGURATION ---
-    if section_visible("owner"):
-        st.write("---")
+    @register_section("owner")
+    def _render_section_owner():
         st.subheader(trans.get("owner_settings_title", "👤 Owner"))
         current_boss_name = get_config("boss_name", "")
         new_boss_name = st.text_input(trans.get("owner_name_label", "Boss Name:"), value=current_boss_name)
@@ -3618,8 +3865,8 @@ with col3:
         if new_calls != current_calls:
             set_config("expected_calls", new_calls.strip())
 
-    if section_visible("identity"):
-        st.write("---")
+    @register_section("identity")
+    def _render_section_identity():
         st.subheader(trans.get("identity_title", "👤 Identity"))
         assistant_name_val = st.text_input(trans.get("assistant_name_label", "Name:"), value=current_assistant_name)
         if assistant_name_val != current_assistant_name:
@@ -3713,6 +3960,9 @@ with col3:
             if new_bilingual_languages.strip() != current_bilingual_languages:
                 set_config(BILINGUAL_LANGUAGES_SETTING, new_bilingual_languages.strip())
 
+        db_checkbox(trans.get("ui_translate_label", "Translate calls in other languages into the main language"), "translate_foreign_calls", "chk_translate_foreign_calls", True)
+        st.caption(trans.get("ui_translate_help", ""))
+
         greeting_mode_opts = ["exact", "adaptive"]
         greeting_mode_labels = trans.get("greeting_mode_labels", {"exact": "Exact (word for word)", "adaptive": "Adaptive (natural, adapts to the caller)"})
         current_greeting_mode = get_config("greeting_mode", "exact")
@@ -3738,5 +3988,5 @@ with col3:
         if new_extra != current_extra:
             set_config("extra_prompt", new_extra.strip())
 
-if ai_options_inactive:
-    ai_options_zone.__exit__(None, None, None)
+    render_column_sections(COLUMN_THIRD)
+
