@@ -96,7 +96,7 @@
   "ui_text_model_notes": {
     "gemini-3.5-flash-lite": "Recommended. Fast, understands audio (it can correct the transcript at the end of the call) and has a paid plan for private use.",
     "gemma-4-26b-a4b-it": "Many more free requests per day, but it cannot listen to the recording (no end-of-call correction), follows the requested answer format less strictly and exists only on the free plan.",
-    "gemini-4-hydrogen": "More powerful and about 5 times more expensive. Google does not publish its free-plan limits: check AI Studio before using it on the free plan."
+    "gemini-4-hydrogen": "More powerful and about 5 times more expensive. Its free-plan limits are very tight: see the reference values below."
   },
   "ui_model_free_only_warning": "This model exists only on the free plan of the Gemini API: there is no paid plan to choose, so the terms of the free plan always apply (see Privacy below).",
   "ui_role_live": "Voice of the calls",
@@ -112,7 +112,7 @@
   "ui_limit_no_daily": "no daily request limit",
   "ui_limit_per_minute": "{n}/min",
   "ui_limit_tokens_per_minute": "~{n} tokens/min",
-  "ui_limit_unknown": "Google does not publish the free limits of this model: check AI Studio",
+  "ui_limit_unknown": "No free limits are listed for this model: check AI Studio",
   "ui_price_no_paid_plan": "no paid plan exists",
   "ui_price_text": "${price_in} in / ${price_out} out per million tokens",
   "ui_price_live": "${price_in}/min of call audio + ${price_out}/min of assistant voice",
@@ -120,7 +120,7 @@
   "ui_status_blocked": "limit reached, back at {time}",
   "ui_status_limit_hit_today": "limit hit today at {time}",
   "ui_status_ok": "ok",
-  "ui_models_reference_note": "Limits and prices are reference values read on {date}. Google changes them without notice and no longer publishes the free limits per model: the real ones are in AI Studio ({url}). Requests are counted by this program (for the voice models, one per call).",
+  "ui_models_reference_note": "Limits and prices are reference values read on {date}. Google changes them without notice: the real limits of your project are in AI Studio ({url}). Requests are counted by this program (for the voice models, one per call).",
   "ui_quota_reset_note": "Daily limits renew at midnight Pacific time ({time} here).",
   "ui_privacy_title": "🔒 Privacy and terms of use",
   "ui_privacy_free_text": "**Free plan (unpaid quota).** Outside the European Economic Area, Switzerland and the United Kingdom, Google may use what the program sends (caller numbers, transcripts, audio) to improve its products, and human reviewers may read it. Google asks not to send sensitive, confidential or personal information to unpaid services, and phone calls usually contain it. Inside those three regions the data terms of the paid plan also apply to the free quota: Google does not use the data to improve its products.",
