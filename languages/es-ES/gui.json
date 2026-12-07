@@ -96,7 +96,7 @@
   "ui_text_model_notes": {
     "gemini-3.5-flash-lite": "Recomendado. Rápido, entiende audio (puede corregir la transcripción al final de la llamada) y tiene plan de pago para uso privado.",
     "gemma-4-26b-a4b-it": "Muchas más peticiones gratis al día, pero no puede escuchar la grabación (sin corrección al final de la llamada), sigue con menos rigor el formato de respuesta pedido y existe solo en el plan gratuito.",
-    "gemini-4-hydrogen": "Más potente y unas 5 veces más caro. Google no publica sus límites del plan gratuito: compruébalos en AI Studio antes de usarlo en él."
+    "gemini-4-hydrogen": "Más potente y unas 5 veces más caro. Sus límites en el plan gratuito son muy ajustados: mira los valores de referencia más abajo."
   },
   "ui_model_free_only_warning": "Este modelo existe solo en el plan gratuito de la API de Gemini: no hay plan de pago que elegir, así que siempre se aplican las condiciones del plan gratuito (ver Privacidad más abajo).",
   "ui_role_live": "Voz de las llamadas",
@@ -112,7 +112,7 @@
   "ui_limit_no_daily": "sin límite diario de peticiones",
   "ui_limit_per_minute": "{n}/min",
   "ui_limit_tokens_per_minute": "~{n} tokens/min",
-  "ui_limit_unknown": "Google no publica los límites gratuitos de este modelo: consúltalos en AI Studio",
+  "ui_limit_unknown": "No hay límites gratuitos indicados para este modelo: consúltalos en AI Studio",
   "ui_price_no_paid_plan": "no existe plan de pago",
   "ui_price_text": "{price_in} $ de entrada / {price_out} $ de salida por millón de tokens",
   "ui_price_live": "{price_in} $/min de audio de llamada + {price_out} $/min de voz del asistente",
@@ -120,7 +120,7 @@
   "ui_status_blocked": "límite alcanzado, vuelve a las {time}",
   "ui_status_limit_hit_today": "límite alcanzado hoy a las {time}",
   "ui_status_ok": "correcto",
-  "ui_models_reference_note": "Los límites y precios son valores de referencia leídos el {date}. Google los cambia sin avisar y ya no publica los límites gratuitos por modelo: los reales están en AI Studio ({url}). Las peticiones las cuenta este programa (en los modelos de voz, una por llamada).",
+  "ui_models_reference_note": "Los límites y precios son valores de referencia leídos el {date}. Google los cambia sin avisar: los límites reales de tu proyecto están en AI Studio ({url}). Las peticiones las cuenta este programa (en los modelos de voz, una por llamada).",
   "ui_quota_reset_note": "Los límites diarios se renuevan a medianoche, hora del Pacífico (a las {time} aquí).",
   "ui_privacy_title": "🔒 Privacidad y condiciones de uso",
   "ui_privacy_free_text": "**Plan gratuito (cuota sin pago).** Fuera del Espacio Económico Europeo, Suiza y el Reino Unido, Google puede usar lo que envía el programa (números de los llamantes, transcripciones, audio) para mejorar sus productos, y revisores humanos pueden leerlo. Google pide no enviar información sensible, confidencial o personal a los servicios sin pago, y las llamadas telefónicas suelen contenerla. Dentro de esas tres regiones las condiciones de datos del plan de pago se aplican también a la cuota gratuita: Google no usa los datos para mejorar sus productos.",
