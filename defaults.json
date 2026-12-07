@@ -126,14 +126,14 @@
   },
   "models": {
     "catalog_checked": "2026-11-17",
-    "live_note": "Voice models of the calls. api_version is the Gemini API version used to open the Live connection of that model. thinking_level (null = not sent) is only valid with the values the model accepts: for Gemini 4 Live leave it null (same as MINIMAL) so the turnComplete cycle and the blocking tool calls behave as in Gemini 3.8 Live; LOW, MEDIUM and HIGH need NON_BLOCKING tools and interaction_status tracking, which this program does not implement. The free limits of Gemini 4 Live are not published per model (null): see AI Studio.",
-    "limits_note": "Reference values read from Google AI Studio and the Gemini API pricing page on the date above. Google changes them without notice and no longer publishes the free limits per model: the real ones are in AI Studio (https://aistudio.google.com/rate-limit).",
+    "live_note": "Voice models of the calls. api_version is the Gemini API version used to open the Live connection of that model. thinking_level (null = not sent) is only valid with the values the model accepts: for Gemini 4 Live leave it null (same as MINIMAL) so the turnComplete cycle and the blocking tool calls behave as in Gemini 3.8 Live; LOW, MEDIUM and HIGH need NON_BLOCKING tools and interaction_status tracking, which this program does not implement.",
+    "limits_note": "Reference values read from Google AI Studio and the Gemini API pricing page on the date above. Google changes them without notice: the real limits of your project are in AI Studio (https://aistudio.google.com/rate-limit).",
     "limits_url": "https://aistudio.google.com/rate-limit",
     "terms_url": "https://ai.google.dev/gemini-api/terms",
     "quota_reset_timezone": "America/Los_Angeles",
     "live": {
       "default": "gemini-4-live",
-      "checked": "2026-12-06",
+      "checked": "2026-12-07",
       "options": [
         {
           "id": "gemini-4-live",
@@ -142,7 +142,7 @@
           "thinking_level": null,
           "free_rpm": null,
           "free_rpd": null,
-          "free_tpm": null,
+          "free_tpm": 65000,
           "price_audio_in_per_min": 0.005,
           "price_audio_out_per_min": 0.018
         },
@@ -200,9 +200,9 @@
           "audio": true,
           "paid_plan": true,
           "thinking_level": null,
-          "free_rpm": null,
-          "free_rpd": null,
-          "free_tpm": null,
+          "free_rpm": 5,
+          "free_rpd": 20,
+          "free_tpm": 250000,
           "price_in_per_million": 1.5,
           "price_out_per_million": 7.5
         }

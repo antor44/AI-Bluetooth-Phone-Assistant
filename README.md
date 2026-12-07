@@ -341,7 +341,7 @@ The Web GUI has a **🤖 Models in use** panel (settings column). It shows which
 *   **`gemini-4-live`** is the default voice model. It is a unified real-time audio model: its default mode (the one used here, `thinking_level` not sent, which Google documents as the same as `MINIMAL`) cuts the time to the first audio by more than 3 times compared to Gemini 3.8 Live and adds an upgraded voice activity detection for noisy telephone (8 kHz) audio. The deeper reasoning levels (`LOW`, `MEDIUM`, `HIGH`) are **not** used: they need asynchronous tools and a different turn tracking that this program does not implement. Its pricing is the one on Google's page (below). You can switch to **`gemini-3.8-live`** in the panel at any time.
 *   **`gemini-3.5-flash-lite`** is fast, understands audio (needed to correct the transcript at the end of the call) and has a paid plan for private use.
 *   **`gemma-4-26b-a4b-it`** has many more free requests per day, but it cannot listen to the recording (no end-of-call correction with Gemini), follows the requested answer format less strictly and **exists only on the free plan**: there is no paid plan to choose, so the free-plan terms always apply (see the next point).
-*   **`gemini-4-hydrogen`** is more powerful and about 5 times more expensive than `gemini-3.5-flash-lite` (see the prices below). It has a free tier and a paid plan. Google does not publish its free limits, so check them in AI Studio before relying on it. For the SPAM check and the summaries the recommended model is enough; Hydrogen is there for those who want to try it.
+*   **`gemini-4-hydrogen`** is more powerful and about 5 times more expensive than `gemini-3.5-flash-lite` (see the prices below). It has a free tier, with tight limits (see the table below), and a paid plan. For the SPAM check and the summaries the recommended model is enough; Hydrogen is there for those who want to try it.
 *   If you saved a model that is no longer offered, the program uses the recommended one and the panel tells you once.
 
 ### 3. Free Plan vs. Paid Plan — Privacy & Terms of Use
@@ -356,12 +356,12 @@ Google no longer publishes the free limits per model in its documentation: the r
 
 | Model | Free limit (reference) |
 |---|---|
-| `gemini-4-live` | not published per model (check AI Studio) |
-| `gemini-3.8-live` | no daily request limit; ~65,000 tokens per minute |
-| `gemini-3.5-transcribe-live` | no daily request limit; ~20,000 tokens per minute |
-| `gemini-3.5-flash-lite` | 500 requests per day, 15 per minute, ~250,000 tokens per minute |
-| `gemma-4-26b-a4b-it` | 14,400 requests per day, 30 per minute, ~16,000 tokens per minute |
-| `gemini-4-hydrogen` | not published (check AI Studio) |
+| `gemini-4-live` | no daily request limit; about 65,000 tokens per minute |
+| `gemini-3.8-live` | no daily request limit; about 65,000 tokens per minute |
+| `gemini-3.5-transcribe-live` | no daily request limit; about 20,000 tokens per minute |
+| `gemini-3.5-flash-lite` | 500 requests per day, 15 per minute, about 250,000 tokens per minute |
+| `gemma-4-26b-a4b-it` | 14,400 requests per day, 30 per minute, about 16,000 tokens per minute |
+| `gemini-4-hydrogen` | 20 requests per day, 5 per minute, about 250,000 tokens per minute |
 
 *   Each model has its own counter. Daily limits renew at **midnight Pacific time** (the panel shows the hour in your time zone). Note that `gemma-4-26b-a4b-it` has a tight per-minute token limit (~16,000 tokens/min), so checking several SPAM lookup pages in a row can hit the per-minute limit briefly even when plenty of daily requests remain.
 *   A call can use from a few to about thirty text-model requests (one per SPAM provider checked, up to 12 quick decisions, one analysis). Numbers already checked are remembered for days, so they cost nothing.

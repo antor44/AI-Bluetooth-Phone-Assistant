@@ -2596,7 +2596,7 @@ def format_local_time(epoch: float) -> str:
 def describe_free_limit(info: Dict[str, Any]) -> str:
     """Free-plan limits of one model, as read from the catalog."""
     if not any(info.get(limit_key) for limit_key in ("free_rpd", "free_rpm", "free_tpm")):
-        return trans.get("ui_limit_unknown", "Google does not publish the free limits of this model: see AI Studio")
+        return trans.get("ui_limit_unknown", "No free limits are listed for this model: see AI Studio")
     parts = []
     if info.get("free_rpd"):
         parts.append(trans.get("ui_limit_per_day", "{n} requests/day").format(n=f"{int(info['free_rpd']):,}"))
@@ -2691,7 +2691,7 @@ def render_models_panel() -> None:
             trans.get("ui_col_status", "Status"): model_status_text(model_id),
         })
     st.table(table)
-    st.caption(trans.get("ui_models_reference_note", "Limits and prices are reference values read on {date}. Google changes them without notice and no longer publishes the free limits per model: the real ones are in AI Studio ({url}). The calls and the Live sessions are counted by this program.").format(date=MODEL_CATALOG.get("catalog_checked", ""), url=MODEL_CATALOG.get("limits_url", "")))
+    st.caption(trans.get("ui_models_reference_note", "Limits and prices are reference values read on {date}. Google changes them without notice: the real limits of your project are in AI Studio ({url}). The calls and the Live sessions are counted by this program.").format(date=MODEL_CATALOG.get("catalog_checked", ""), url=MODEL_CATALOG.get("limits_url", "")))
     if free_plan:
         st.caption(trans.get("ui_quota_reset_note", "Daily limits renew at midnight Pacific time ({time} here).").format(time=format_local_time(next_quota_reset_epoch())))
     with st.expander(trans.get("ui_privacy_title", "🔒 Privacy and terms of use")):
