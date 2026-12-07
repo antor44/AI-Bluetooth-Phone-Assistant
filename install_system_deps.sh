@@ -11,7 +11,7 @@
 # Supported accel.  : CUDA > Vulkan > OpenBLAS > CPU  (auto-detected with --with-whisper)
 #
 # Author: Antonio R.
-# Version: 3.9
+# Version: 4.0
 # License: GPL 3.0
 #
 # Copyright (c) 2026 Antonio R.
@@ -471,7 +471,7 @@ echo -e "${C_BLUE}║${C_RESET}  1. Reboot your system once to apply group & BT 
 echo -e "${C_BLUE}║${C_RESET}       sudo reboot"
 echo -e "${C_BLUE}║${C_RESET}  2. Set your Gemini API key:"
 echo -e "${C_BLUE}║${C_RESET}       export GEMINI_API_KEY='your_key_here'"
-echo -e "${C_BLUE}║${C_RESET}  3. Pair your phone via bluetoothctl (HFP profile)"
+echo -e "${C_BLUE}║${C_RESET}  3. Pair your phone from the Web GUI (Bluetooth section) or with bluetoothctl"
 echo -e "${C_BLUE}║${C_RESET}  4. Launch the switchboard:"
 echo -e "${C_BLUE}║${C_RESET}       ./my_gui.sh"
 echo -e "${C_BLUE}╚══════════════════════════════════════════════════════╝${C_RESET}"

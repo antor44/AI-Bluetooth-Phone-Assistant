@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 3.9
+Version: 4.0
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -30,6 +30,7 @@ import streamlit.components.v1 as components
 import fnmatch
 import hashlib
 import shlex
+import uuid
 import sys
 import html
 import sqlite3
@@ -45,7 +46,7 @@ import urllib.parse
 import asyncio
 import io
 import wave
-from typing import List, Tuple, Dict, Any, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from google import genai
 from google.genai import types
 
@@ -58,7 +59,7 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "3.9"
+APP_VERSION = "4.0"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -72,26 +73,44 @@ GUI_SECTIONS: List[Tuple[str, str, str, str, bool]] = [   # (key, translation ke
     ("call_log", "call_log_title", "📝 Call Log & Recordings", COLUMN_FIRST, False),
     ("messages", "messages_inbox_title", "📬 Caller Messages", COLUMN_SECOND, False),
     ("contacts", "ui_managed_contacts", "Managed contacts & wildcard rules:", COLUMN_SECOND, False),
+    ("identity", "identity_title", "👤 Identity", COLUMN_THIRD, True),
+    ("owner", "owner_settings_title", "👤 Owner", COLUMN_THIRD, True),
+    ("wait_time", "wait_seconds_label", "Wait before answer:", COLUMN_THIRD, False),
+    ("monitor", "monitor_mode_title", "🔊 PC Speaker Monitoring", COLUMN_THIRD, True),
+    ("audio", "audio_mode_title", "🎚️ Audio, Echo & Gemini Live VAD Tuning", COLUMN_THIRD, True),
     ("daemon", "ui_daemon_control_title", "Switchboard & Linux Server Control", COLUMN_THIRD, False),
-    ("spam_filter", "ui_spam_filter_title", "🛡️ SPAM filter mode", COLUMN_THIRD, False),
-    ("system_update", "ui_update_title", "Linux system update", COLUMN_THIRD, False),
     ("bluetooth", "ui_bt_title", "Phone Bluetooth connection", COLUMN_THIRD, False),
     ("tor", "ui_tor_title", "Remote access (Tor)", COLUMN_THIRD, False),
-    ("cleanup", "ui_cleanup_title", "Data Cleanup", COLUMN_THIRD, False),
-    ("wait_time", "wait_seconds_label", "Wait before answer:", COLUMN_THIRD, False),
-    ("models", "ui_models_title", "🤖 Models in use", COLUMN_THIRD, False),
+    ("system_update", "ui_update_title", "Linux system update", COLUMN_THIRD, False),
     ("network_spam", "ui_spam_title", "🛡️ Network SPAM Protection", COLUMN_THIRD, False),
-    ("memory", "memory_title", "🧠 Call Memory & Category Rules", COLUMN_THIRD, True),
-    ("priority_keywords", "priority_keywords_title", "🚨 Priority Keywords", COLUMN_THIRD, True),
+    ("spam_filter", "ui_spam_filter_title", "🛡️ SPAM filter mode", COLUMN_THIRD, False),
+    ("cleanup", "ui_cleanup_title", "Data Cleanup", COLUMN_THIRD, False),
+    ("models", "ui_models_title", "🤖 Models in use", COLUMN_THIRD, False),
     ("transcription", "transcription_mode_title", "🎙️ Transcription Mode", COLUMN_THIRD, True),
-    ("monitor", "monitor_mode_title", "🔊 PC Speaker Monitoring", COLUMN_THIRD, True),
-    ("audio", "audio_mode_title", "🎚️ Audio, Echo & Gemini 3.8 VAD Tuning", COLUMN_THIRD, True),
-    ("owner", "owner_settings_title", "👤 Owner", COLUMN_THIRD, True),
-    ("identity", "identity_title", "👤 Identity", COLUMN_THIRD, True),
+    ("priority_keywords", "priority_keywords_title", "🚨 Priority Keywords", COLUMN_THIRD, True),
+    ("memory", "memory_title", "🧠 Call Memory & Category Rules", COLUMN_THIRD, True),
 ]
 AI_OPTION_SECTIONS = {section[0] for section in GUI_SECTIONS if section[4]}   # Greyed out while the SPAM filter mode leaves the AI without calls
 DB_BUSY_TIMEOUT_SECONDS = 15.0          # How long a SQLite connection waits for the lock held by the other process (daemon / Web GUI)
 DAEMON_HEARTBEAT_STALE_SECONDS = 45.0    # The daemon is shown as stopped only after this long without a heartbeat (the board is busy while it processes a finished call)
+BT_COMMAND_SETTING = "bt_command"                # Pairing / removal commands: written here, run by the daemon (phone_assistant.py has the same names: keep them in sync)
+BT_RESULT_SETTING = "bt_command_result"          # How the last command went (written by the daemon)
+BT_DEVICES_STATE_KEY = "bt_devices"              # Bluetooth devices BlueZ knows (published by the daemon)
+BT_SUDO_FILE_PREFIX = "ai-switchboard-bt-sudo-"  # RAM file that carries the sudo password of one command to the daemon (mode 0600, deleted by the daemon as soon as it reads it)
+BT_GUI_MANAGE_SETTING = "bt_gui_manage"          # Setting: the panel may pair and remove phones
+BT_STATUS_PENDING = "pending"                    # Written here when the command is sent, until the daemon takes it
+BT_STATUS_RUNNING = "running"
+BT_STATUS_OK = "ok"
+BT_STATUS_ERROR = "error"
+BT_STATUS_BUSY = "busy"
+BT_PENDING_STALE_SECONDS = 15.0                  # A command the daemon has not taken after this long means the daemon is not running
+BT_RUNNING_STALE_SECONDS = 300.0                 # A command that has not finished after this long is not shown as running any more
+BT_SIGNAL_LEVELS = ((-60, "▂▄▆█"), (-75, "▂▄▆"), (-90, "▂▄"))   # (RSSI from, bars): stronger signals first
+BT_SIGNAL_WEAKEST = "▂"
+BT_SIGNAL_UNKNOWN = ""
+BT_ICON_PHONE = "📱"
+BT_ICON_OTHER = "🔹"
+BT_REFRESH_SECONDS = 2
 BT_STATE_STALE_SECONDS = 60.0            # The daemon watchdog heartbeat older than this means the Bluetooth state is unknown
 BATTERY_UNKNOWN = -1                     # Value published by the daemon when the phone does not report its battery
 DEFAULTS_FILE = os.path.join(BASE_DIR, "defaults.json")   # Initial values of the settings and names of the Google models: shared with phone_assistant.py, so whichever starts first creates the same database
@@ -121,6 +140,9 @@ DEFAULT_MEMORY_MAX_CALLS = int(DEFAULTS["settings"]["memory_max_calls"])   # Def
 DEFAULT_MEMORY_DETAIL = DEFAULTS["settings"]["memory_detail"]   # Default detail of each remembered call
 DEFAULT_MEMORY_CALL_CHARS = int(DEFAULTS["settings"]["memory_call_chars"])   # Default maximum characters of the conversation of one remembered call
 DEFAULT_VAD_PREFIX_PADDING_MS = int(DEFAULTS["settings"]["vad_prefix_padding_ms"])      # Default VAD prefix padding (ms)
+HYBRID_VAD_SILENCE_MAX_MS = 1500   # Highest silence of the hybrid VAD slider
+HYBRID_VAD_SILENCE_OFFSET_MS = int(DEFAULTS["settings"]["hybrid_vad_silence_offset_ms"])   # The hybrid VAD silence is the one of the server VAD plus this (ms), by default and every time the server one is changed
+BOSS_NAME_KEY = "boss_name"   # Global setting (the same for every language and for both genders of the secretary); its first value is in defaults.json
 DEFAULT_VAD_SILENCE_DURATION_MS = int(DEFAULTS["settings"]["vad_silence_duration_ms"])  # Default VAD silence (ms) before Gemini Live considers that the caller finished speaking
 LANG_DIR = os.path.join(BASE_DIR, "languages")
 QUOTA_USAGE_KEY_PREFIX = "model_usage:"   # Settings key model_usage:<quota day>:<model> = requests made that day (written by the daemon)
@@ -167,6 +189,50 @@ def model_family(model_id: str) -> str:
 
 def default_text_model() -> str:
     return str(MODEL_CATALOG.get("text", {}).get("default", ""))
+
+
+LIVE_MODEL_SETTING = "live_model"                         # Settings key with the real-time voice model chosen here (the daemon reads it at the start of each call)
+LIVE_MODEL_MIGRATED_KEY = "live_model_migrated_from"      # Settings key that keeps the name of a saved voice model that is no longer offered
+LIVE_MODEL_PLACEHOLDER = "{live_model}"                   # In the language files: replaced by the name of the voice model in use
+
+
+def live_model_options() -> List[Dict[str, Any]]:
+    """Voice models of the calls offered by defaults.json."""
+    return list(MODEL_CATALOG.get("live", {}).get("options", []))
+
+
+def default_live_model() -> str:
+    return str(MODEL_CATALOG.get("live", {}).get("default", ""))
+
+
+def live_model_info(model_id: str) -> Dict[str, Any]:
+    """Catalog entry of a voice model ({} when the model is not in defaults.json)."""
+    for option in live_model_options():
+        if option.get("id") == model_id:
+            return option
+    return {}
+
+
+def live_model_label(model_id: str) -> str:
+    """Name shown to the user for a voice model (its id when the catalog has no label)."""
+    return str(live_model_info(model_id).get("label", "") or model_id)
+
+
+def selected_live_model() -> str:
+    """Voice model chosen in this panel; the catalog default when nothing valid is saved."""
+    chosen = get_config(LIVE_MODEL_SETTING, default_live_model())
+    return chosen if live_model_info(chosen) else default_live_model()
+
+
+def localize_live_model(data: Any) -> Any:
+    """Replaces the {live_model} placeholder of the language texts by the name of the voice model in use."""
+    if isinstance(data, str):
+        return data.replace(LIVE_MODEL_PLACEHOLDER, live_model_label(selected_live_model()))
+    if isinstance(data, dict):
+        return {key: localize_live_model(value) for key, value in data.items()}
+    if isinstance(data, list):
+        return [localize_live_model(value) for value in data]
+    return data
 
 
 def build_text_config(model_id: str, json_schema: Optional[Dict[str, Any]] = None) -> Any:
@@ -246,6 +312,21 @@ def migrate_text_model_choice(conn: sqlite3.Connection) -> None:
         if value not in options:
             conn.execute("UPDATE settings SET value=? WHERE key=?", (new_default, key))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('text_model_migrated_from', ?)", (value,))
+
+
+def migrate_live_model_choice(conn: sqlite3.Connection) -> None:
+    """A saved voice model that is no longer in defaults.json is replaced by the default. The old name is kept
+    (key live_model_migrated_from) so this panel can tell the user once. phone_assistant.py keeps a copy: keep them in sync."""
+    options = [str(option.get("id", "")) for option in live_model_options()]
+    new_default = default_live_model()
+    if not options or not new_default:
+        return
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (LIVE_MODEL_SETTING,)).fetchone()
+    if row and row[0] not in options:
+        conn.execute("UPDATE settings SET value=? WHERE key=?", (new_default, LIVE_MODEL_SETTING))
+        conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (LIVE_MODEL_MIGRATED_KEY, row[0]))
+
+
 CONTACT_TAG_HELP_DEFAULT = ("Shown on every call of this number or pattern, past calls included. If you clear it or delete the rule, "
                             "those calls go back to their previous classification (or the one you chose by hand in the call log).")
 # Fallback icons offered for custom tags (the language file key "contact_tag_icons" overrides them). The first one is the
@@ -1043,15 +1124,34 @@ def init_db() -> None:
     c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v39_migrated', '1')")
     if c.rowcount == 1:
         c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='HIGH'", (DEFAULT_VAD_START_SENSITIVITY,))
+    # Hybrid VAD: on by default, with 800 ms of silence (the first default, 500 ms, was below the 750 ms of the server and cut sentences at pauses)
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('hybrid_vad_v40b_migrated', '1')")
+    if c.rowcount == 1:
+        c.execute("UPDATE settings SET value=? WHERE key='hybrid_vad_enabled'", (DEFAULTS["settings"]["hybrid_vad_enabled"],))
+        c.execute("UPDATE settings SET value=? WHERE key='hybrid_vad_silence_ms' AND value='500'", (DEFAULTS["settings"]["hybrid_vad_silence_ms"],))
+    # The silence of the hybrid VAD is the one of the server VAD plus HYBRID_VAD_SILENCE_OFFSET_MS: installs that still hold the previous fixed default (800) follow that rule from now on
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('hybrid_vad_offset_v40_migrated', '1')")
+    if c.rowcount == 1:
+        server_silence_row = c.execute("SELECT value FROM settings WHERE key='vad_silence_duration_ms'").fetchone()
+        server_silence_ms = int(server_silence_row[0]) if server_silence_row and server_silence_row[0].isdigit() else DEFAULT_VAD_SILENCE_DURATION_MS
+        c.execute("UPDATE settings SET value=? WHERE key='hybrid_vad_silence_ms' AND value='800'", (str(server_silence_ms + HYBRID_VAD_SILENCE_OFFSET_MS),))
+    # The boss name is the same in every language and for both genders of the secretary: it used to be saved per language, so installs keep the one in effect now
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('boss_name_global_v40_migrated', '1')")
+    if c.rowcount == 1:
+        language_row = c.execute("SELECT value FROM settings WHERE key='language'").fetchone()
+        old_name_row = c.execute("SELECT value FROM settings WHERE key=?", (f"{language_row[0] if language_row else DEFAULT_LANGUAGE}_{BOSS_NAME_KEY}",)).fetchone()
+        if old_name_row and old_name_row[0].strip():
+            c.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (BOSS_NAME_KEY, old_name_row[0].strip()))
 
     migrate_text_model_choice(conn)
+    migrate_live_model_choice(conn)
 
     conn.commit()
     conn.close()
 
 
 LOCALIZED_KEYS = [
-    "boss_name", "assistant_name", "assistant_gender", "owner_type",
+    "assistant_name", "assistant_gender", "owner_type",
     "priority_keywords", "memory_rules", "business_description",
     "expected_calls", "initial_greeting", "extra_prompt", "text_model",
     "spam_providers",
@@ -1173,7 +1273,7 @@ def read_model_quota_state(model_id: str) -> Dict[str, Any]:
         return {}
 
 
-def db_slider(label: str, config_key: str, widget_key: str, default_value: str, cast, **slider_kwargs) -> Any:
+def db_slider(label: str, config_key: str, widget_key: str, default_value: str, cast, after_save: Optional[Callable[[Any], None]] = None, **slider_kwargs) -> Any:
     """Slider bound to a database setting through a stable widget key.
 
     The widget identity no longer depends on the value read from the database, and the value is saved
@@ -1188,8 +1288,17 @@ def db_slider(label: str, config_key: str, widget_key: str, default_value: str, 
     def _save_value() -> None:
         if widget_key in st.session_state:
             set_config(config_key, st.session_state[widget_key])
+            if after_save is not None:
+                after_save(st.session_state[widget_key])   # Runs in the same callback, before the script reruns
 
     return st.slider(label, key=widget_key, on_change=_save_value, **slider_kwargs)
+
+
+def _follow_server_silence(server_silence_ms: Any) -> None:
+    """When the silence of the server VAD changes, the hybrid VAD silence becomes that value plus HYBRID_VAD_SILENCE_OFFSET_MS."""
+    hybrid_silence_ms = int(server_silence_ms) + HYBRID_VAD_SILENCE_OFFSET_MS
+    set_config("hybrid_vad_silence_ms", hybrid_silence_ms)
+    st.session_state["slider_hybrid_vad_silence"] = hybrid_silence_ms
 
 
 def db_checkbox(label: str, config_key: str, widget_key: str, default_value: bool = False) -> bool:
@@ -1336,6 +1445,172 @@ def render_system_update_panel() -> None:
                 except OSError:
                     pass
             st.rerun(scope="fragment")
+
+
+def bt_read_result() -> Dict[str, Any]:
+    """Last command of the daemon ({} when there is none)."""
+    try:
+        data = json.loads(get_config(BT_RESULT_SETTING, ""))
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def bt_result_is_active(result: Dict[str, Any]) -> bool:
+    """True while a command is waiting for the daemon or running."""
+    age = time.time() - float(result.get("time", 0) or 0)
+    status = result.get("status", "")
+    return (status == BT_STATUS_PENDING and age < BT_PENDING_STALE_SECONDS) or (status == BT_STATUS_RUNNING and age < BT_RUNNING_STALE_SECONDS)
+
+
+def bt_read_devices() -> List[Dict[str, Any]]:
+    try:
+        data = json.loads(get_volatile(BT_DEVICES_STATE_KEY, "[]"))
+        return data if isinstance(data, list) else []
+    except ValueError:
+        return []
+
+
+def bt_signal_bars(rssi: Any) -> str:
+    if rssi is None:
+        return BT_SIGNAL_UNKNOWN
+    for minimum, bars in BT_SIGNAL_LEVELS:
+        if rssi >= minimum:
+            return bars
+    return BT_SIGNAL_WEAKEST
+
+
+def bt_remove_stale_sudo_files(active_command_id: str) -> None:
+    """Deletes password files of commands that are over (the daemon deletes the one it reads; this covers a daemon that never did)."""
+    if not os.path.isdir(RAM_STATE_DIR):
+        return
+    prefix = f"{BT_SUDO_FILE_PREFIX}{os.getuid()}-"
+    for file_name in os.listdir(RAM_STATE_DIR):
+        if file_name.startswith(prefix) and file_name[len(prefix):] != active_command_id:
+            try:
+                os.remove(os.path.join(RAM_STATE_DIR, file_name))
+            except OSError:
+                pass
+
+
+def bt_send_command(action: str, address: str = "", reset_services: bool = False, sudo_password: str = "") -> None:
+    """Writes a command for the daemon. The sudo password (only for restarting system services) travels in a RAM file and never touches the disk."""
+    command_id = uuid.uuid4().hex
+    has_password = False
+    if sudo_password and os.path.isdir(RAM_STATE_DIR):
+        password_path = os.path.join(RAM_STATE_DIR, f"{BT_SUDO_FILE_PREFIX}{os.getuid()}-{command_id}")
+        file_descriptor = os.open(password_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(file_descriptor, "w", encoding="utf-8") as password_file:
+            password_file.write(sudo_password)
+        has_password = True
+    set_config(BT_RESULT_SETTING, json.dumps({"id": command_id, "action": action, "address": address, "status": BT_STATUS_PENDING, "code": "", "detail": "", "passkey": "", "time": time.time()}))
+    set_config(BT_COMMAND_SETTING, json.dumps({"id": command_id, "action": action, "address": address, "reset_services": reset_services, "has_password": has_password}))
+
+
+@st.fragment(run_every=BT_REFRESH_SECONDS)
+def render_bluetooth_manager() -> None:
+    """Pair a new phone and remove old ones with the mouse. The daemon does the work (BlueZ, bluetoothctl, systemctl); this panel
+    sends the commands and shows the device list and the result."""
+    manage_enabled = db_checkbox(trans.get("ui_btm_enable", "Allow pairing and removing phones from this panel"), BT_GUI_MANAGE_SETTING, "chk_bt_gui_manage", True)
+    if not manage_enabled:
+        st.caption(trans.get("ui_btm_disabled", "Turned off: phones can only be paired from the terminal (see the README)."))
+        return
+
+
+    try:
+        daemon_online = time.time() - float(get_volatile("daemon_heartbeat", "0")) <= DAEMON_HEARTBEAT_STALE_SECONDS
+    except ValueError:
+        daemon_online = False
+    result = bt_read_result()
+    busy = bt_result_is_active(result)
+    bt_remove_stale_sudo_files(str(result.get("id", "")) if busy else "")
+    if not daemon_online:
+        st.warning(trans.get("ui_btm_daemon_offline", "The switchboard is not running: start it to pair or remove phones."))
+    controls_disabled = busy or not daemon_online
+
+    # --- What the last command did ---
+    texts = trans.get("ui_btm_result_texts", {})
+    code = str(result.get("code", ""))
+    detail = str(result.get("detail", ""))
+    if busy:
+        if result.get("status") == BT_STATUS_PENDING:
+            st.info("⏳ " + trans.get("ui_btm_waiting_daemon", "Sending the order to the switchboard..."))
+        elif code == "pair_confirm" and result.get("passkey"):
+            st.info("🔐 " + trans.get("ui_btm_confirm_code", "Check that this code is the same on the phone and accept the pairing there:") + f"\n\n## {result['passkey']}")
+        else:
+            st.info("⏳ " + texts.get(code, trans.get("ui_btm_working", "Working...")))
+    elif result.get("status") in (BT_STATUS_OK, BT_STATUS_ERROR, BT_STATUS_BUSY) and code:
+        message = texts.get(code, code).format(detail=detail, address=result.get("address", ""))
+        (st.success if result.get("status") == BT_STATUS_OK else st.warning)(message)
+
+    devices = bt_read_devices()
+    paired_devices = [device for device in devices if device.get("paired")]
+
+    # --- Pair a new phone ---
+    st.markdown("**" + trans.get("ui_btm_pair_title", "➕ Pair a new phone") + "**")
+    st.caption(trans.get("ui_btm_pair_help", "On the phone: turn Bluetooth on, keep its Bluetooth settings screen open and the screen on. Press Search, choose the phone and accept the request on it when it appears (compare the code)."))
+    if any(device.get("is_phone") for device in paired_devices):
+        st.warning(trans.get("ui_btm_old_phone_warning", "A phone is already paired. The switchboard works with one phone at a time: remove the old one below first, or oFono may fail and the calls may be silent."))
+    if st.button(trans.get("ui_btm_scan", "🔍 Search for devices"), key="btn_bt_scan", disabled=controls_disabled, use_container_width=True):
+        bt_send_command("scan")
+        st.rerun(scope="fragment")
+    show_all = st.checkbox(trans.get("ui_btm_show_all", "Show also devices that are not phones or have no name"), key="chk_bt_show_all")
+    candidates = [device for device in devices if not device.get("paired") and (show_all or (device.get("is_phone") and device.get("named")))]
+    if not candidates:
+        st.caption(trans.get("ui_btm_no_candidates", "No phones found yet. Press Search."))
+    for device in candidates:
+        name_col, action_col = st.columns([3, 1.2])
+        name_col.markdown(f"{BT_ICON_PHONE if device.get('is_phone') else BT_ICON_OTHER} **{device.get('name', '')}**  \n`{device.get('address', '')}` {bt_signal_bars(device.get('rssi'))}")
+        if action_col.button(trans.get("ui_btm_pair_button", "Pair"), key=f"btn_bt_pair_{device.get('address')}", disabled=controls_disabled, use_container_width=True):
+            bt_send_command("pair", str(device.get("address", "")))
+            st.rerun(scope="fragment")
+
+    # --- Remove a phone and reset the audio / telephony services ---
+    st.markdown("**" + trans.get("ui_btm_remove_title", "🗑️ Remove a phone and reset audio and telephony") + "**")
+    st.caption(trans.get("ui_btm_remove_help", "Needed when you change your phone. It removes the phone from Bluetooth and restarts Bluetooth, oFono and the audio services, like the commands of the README."))
+    reset_after = st.checkbox(trans.get("ui_btm_reset_after", "Also restart Bluetooth, oFono and the audio services (recommended)"), value=True, key="chk_bt_reset_after")
+    needs_password_field = reset_after and os.geteuid() != 0   # Not tested by running sudo: every try would be written to the system log
+
+    def _confirmation_form(form_key: str, submit_label: str) -> Tuple[bool, str]:
+        """Password box and confirmation button in one form: the browser sends both together, so the password is never left behind."""
+        with st.form(key=form_key, border=False):
+            typed_password = st.text_input(trans.get("ui_btm_sudo_label", "Sudo password (only if your user needs it to restart Bluetooth and oFono; otherwise leave it empty):"), type="password") if needs_password_field else ""
+            confirmed = st.form_submit_button(submit_label, disabled=controls_disabled, use_container_width=True)
+        return confirmed, typed_password
+
+    if not paired_devices:
+        st.caption(trans.get("ui_btm_no_paired", "No paired devices."))
+    for device in paired_devices:
+        name_col, action_col = st.columns([3, 1.2])
+        state_icon = "🟢" if device.get("connected") else "⚪"
+        name_col.markdown(f"{BT_ICON_PHONE if device.get('is_phone') else BT_ICON_OTHER} **{device.get('name', '')}** {state_icon}  \n`{device.get('address', '')}`")
+        address = str(device.get("address", ""))
+        if st.session_state.get("bt_confirm_remove") == address:
+            st.warning(trans.get("ui_btm_remove_confirm", "Remove {name}? The phone will have to be paired again to use it.").format(name=device.get("name", address)))
+            confirmed, typed_password = _confirmation_form(f"form_bt_remove_{address}", trans.get("ui_btm_confirm_yes", "Yes, remove"))
+            if confirmed:
+                st.session_state["bt_confirm_remove"] = ""
+                bt_send_command("remove", address, reset_services=reset_after, sudo_password=typed_password)
+                st.rerun(scope="fragment")
+            if st.button(trans.get("ui_btm_confirm_no", "Cancel"), key=f"btn_bt_remove_no_{address}", use_container_width=True):
+                st.session_state["bt_confirm_remove"] = ""
+                st.rerun(scope="fragment")
+        elif action_col.button(trans.get("ui_btm_remove_button", "Remove"), key=f"btn_bt_remove_{address}", disabled=controls_disabled, use_container_width=True):
+            st.session_state["bt_confirm_remove"] = address
+            st.rerun(scope="fragment")
+    if st.session_state.get("bt_confirm_reset"):
+        confirmed, typed_password = _confirmation_form("form_bt_reset", trans.get("ui_btm_reset_confirm", "Yes, restart"))
+        if confirmed:
+            st.session_state["bt_confirm_reset"] = False
+            bt_send_command("reset", sudo_password=typed_password)
+            st.rerun(scope="fragment")
+        if st.button(trans.get("ui_btm_confirm_no", "Cancel"), key="btn_bt_reset_no", use_container_width=True):
+            st.session_state["bt_confirm_reset"] = False
+            st.rerun(scope="fragment")
+    elif st.button(trans.get("ui_btm_reset_only", "🔄 Only restart Bluetooth, oFono and audio services"), key="btn_bt_reset_only", disabled=controls_disabled, use_container_width=True):
+        st.session_state["bt_confirm_reset"] = True
+        st.rerun(scope="fragment")
+    st.caption(trans.get("ui_btm_during_call", "Nothing is done while a call is in progress."))
 
 
 @st.fragment(run_every=3)
@@ -1655,9 +1930,9 @@ def pcm_to_wav_bytes(pcm_audio: bytes) -> bytes:
     return buffer.getvalue()
 
 
-async def collect_live_voice_audio(api_key: str, model_id: str, speech_config: Any, prompt_text: str) -> bytes:
+async def collect_live_voice_audio(api_key: str, model_id: str, speech_config: Any, prompt_text: str, api_version: str = "") -> bytes:
     """Opens a short Gemini Live session with the given voice, asks it to say prompt_text and returns the raw audio of that turn."""
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options={"api_version": api_version}) if api_version else genai.Client(api_key=api_key)
     config = types.LiveConnectConfig(response_modalities=["AUDIO"], speech_config=speech_config)
     pcm_audio = bytearray()
     async with client.aio.live.connect(model=model_id, config=config) as session:
@@ -1696,12 +1971,13 @@ def synthesize_voice_preview(phrase: str, voice_name: str, speech_language_code:
             speech_config = None
     if speech_config is None:
         speech_config = types.SpeechConfig(voice_config=voice_config)
-    live_model_id = MODEL_CATALOG["live"]["model"]
+    live_model_id = selected_live_model()
+    live_api_version = str(live_model_info(live_model_id).get("api_version", "") or "")
     count_model_request(live_model_id)
     event_loop = asyncio.new_event_loop()
     try:
         pcm_audio = event_loop.run_until_complete(asyncio.wait_for(
-            collect_live_voice_audio(api_key, live_model_id, speech_config, prompt_text), timeout=VOICE_TEST_TIMEOUT_SECONDS))
+            collect_live_voice_audio(api_key, live_model_id, speech_config, prompt_text, live_api_version), timeout=VOICE_TEST_TIMEOUT_SECONDS))
     except Exception as request_error:
         record_quota_error(live_model_id, request_error)
         return None, describe_model_error(request_error)
@@ -1731,6 +2007,8 @@ def apply_language_defaults(lang_code: str) -> None:
     conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
     if defaults:
         for key, val in defaults.items():
+            if key == BOSS_NAME_KEY:
+                continue   # Global setting: a language never changes it
             db_key = f"{lang_code}_{key}"
             str_val = json.dumps(val, ensure_ascii=False) if isinstance(val, (list, dict)) else str(val)
             conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (db_key, str_val))
@@ -1804,7 +2082,7 @@ current_lang = get_config("language", DEFAULT_LANGUAGE)
 if current_lang not in available_langs and available_langs:
     current_lang = available_langs[0]
 
-trans = load_language_data(current_lang, "gui.json")
+trans = localize_live_model(load_language_data(current_lang, "gui.json"))
 assistant_labels = load_language_data(current_lang, "assistant.json").get("labels", {})
 in_progress_label = trans.get("ui_in_progress", "IN PROGRESS")
 
@@ -1941,7 +2219,7 @@ else:
     st.components.v1.html(_live_refresh_html, height=0)
 
 pending_lang = st.session_state.get("pending_lang", None)
-target_trans = load_language_data(pending_lang, "gui.json") if pending_lang else trans
+target_trans = localize_live_model(load_language_data(pending_lang, "gui.json")) if pending_lang else trans
 
 
 @st.dialog(target_trans.get("modal_confirm_lang_title", "Language Change").format(lang=st.session_state.get("pending_lang", "")))
@@ -2363,7 +2641,8 @@ def render_models_panel() -> None:
     free_plan = chosen_plan == "free"
 
     options = [str(option.get("id", "")) for option in MODEL_CATALOG.get("text", {}).get("options", [])]
-    if not options or not MODEL_CATALOG.get("live", {}).get("model"):
+    live_options = [str(option.get("id", "")) for option in live_model_options()]
+    if not options or not live_options:
         st.error(trans.get("ui_models_catalog_missing", "defaults.json is missing or unreadable: the models cannot be shown."))
         return
 
@@ -2373,6 +2652,18 @@ def render_models_panel() -> None:
         if st.button(trans.get("ui_dismiss", "Got it"), key="btn_dismiss_model_migration"):
             set_config("text_model_migrated_from", "")
             st.rerun()
+
+    live_migrated_from = get_config(LIVE_MODEL_MIGRATED_KEY, "")
+    if live_migrated_from:
+        st.warning(trans.get("ui_live_model_migrated", "The voice model '{old}' is no longer offered. '{new}' is used now.").format(old=live_migrated_from, new=live_model_label(selected_live_model())))
+        if st.button(trans.get("ui_dismiss", "Got it"), key="btn_dismiss_live_model_migration"):
+            set_config(LIVE_MODEL_MIGRATED_KEY, "")
+            st.rerun()
+
+    chosen_live_model = db_choice(trans.get("ui_live_model_label", "Voice model of the calls:"), live_options, LIVE_MODEL_SETTING,
+                                  "live_model_select", default_live_model(), widget="selectbox", format_func=live_model_label,
+                                  help=trans.get("ui_live_model_help", "Applies from the next call; a call in progress keeps its model."))
+    st.caption(trans.get("ui_live_model_notes", {}).get(chosen_live_model, ""))
 
     def _after_text_model_saved(saved_model: str) -> None:
         if model_family(saved_model) == "gemma" and get_config("final_transcription_mode", "disabled") == "gemini_final":
@@ -2384,9 +2675,9 @@ def render_models_panel() -> None:
     if not model_info(chosen_model).get("paid_plan", True):
         st.warning(trans.get("ui_model_free_only_warning", "This model exists only on the free plan of the Gemini API: there is no paid plan to choose, so the terms of the free plan always apply (see Privacy below)."))
 
-    live_info = MODEL_CATALOG.get("live", {})
+    live_info = live_model_info(chosen_live_model)
     online_info = MODEL_CATALOG.get("online_transcription", {})
-    rows = [(trans.get("ui_role_live", "Voice of the calls"), str(live_info.get("model", "")), live_info, "live"),
+    rows = [(trans.get("ui_role_live", "Voice of the calls"), chosen_live_model, live_info, "live"),
             (trans.get("ui_role_text", "Text analysis"), chosen_model, model_info(chosen_model), "text")]
     if get_config("final_transcription_mode", "disabled") == "online_realtime":
         rows.insert(1, (trans.get("ui_role_online", "Online transcription"), str(online_info.get("model", "")), online_info, "online"))
@@ -3120,6 +3411,8 @@ with col3:
         # --- PHONE BLUETOOTH LINK: STATUS & ERROR COUNTERS (reconnection handled by the daemon) ---
         st.markdown(f"**📶 {trans.get('ui_bt_title', 'Phone Bluetooth connection')}**")
         render_bluetooth_panel()
+        with st.expander(trans.get("ui_btm_title", "📲 Pair or remove phones"), expanded=False):
+            render_bluetooth_manager()
 
     @register_section("tor")
     def _render_section_tor():
@@ -3584,7 +3877,7 @@ with col3:
     @register_section("transcription")
     def _render_section_transcription():
         st.subheader(trans.get("transcription_mode_title", "🎙️ Transcription Mode"))
-        st.caption(trans.get("gemini_live_trans_note", "ℹ️ Gemini 3.8 Live already transcribes calls natively in real time. Local Whisper.cpp is optional."))
+        st.caption(trans.get("gemini_live_trans_note", "ℹ️ Gemini Live already transcribes calls natively in real time. Local Whisper.cpp is optional."))
 
         current_model = get_config("text_model", default_text_model())
 
@@ -3738,10 +4031,10 @@ with col3:
 
         st.caption(trans.get("allow_pc_mic_desc", "PC microphone is isolated to prevent leakage and echo."))
 
-    # --- GEMINI 3.8 LIVE AUDIO & VAD TUNING PANEL ---
+    # --- GEMINI LIVE AUDIO & VAD TUNING PANEL ---
     @register_section("audio")
     def _render_section_audio():
-        with st.expander(trans.get("audio_mode_title", "🎚️ Audio, Echo & Gemini 3.8 VAD Tuning"), expanded=False):
+        with st.expander(trans.get("audio_mode_title", "🎚️ Audio, Echo & Gemini Live VAD Tuning"), expanded=False):
 
             current_echo = get_config("software_echo_suppression", "false") == "true"
             new_echo_chk = st.checkbox(
@@ -3832,17 +4125,38 @@ with col3:
                 db_slider(
                     trans.get("vad_silence_duration_label", "VAD Silence Duration (ms):"),
                     "vad_silence_duration_ms", "slider_vad_silence_duration", str(DEFAULT_VAD_SILENCE_DURATION_MS), int,
+                    after_save=_follow_server_silence,
                     min_value=200, max_value=2000, step=50
                 )
+
+            st.markdown("**" + trans.get("hybrid_vad_title", "Hybrid VAD (end of the caller's speech)") + "**")
+            hybrid_vad_on = db_checkbox(trans.get("hybrid_vad_label", "Tell Gemini Live when the caller stops speaking"), "hybrid_vad_enabled", "chk_hybrid_vad_enabled",
+                                        DEFAULTS["settings"]["hybrid_vad_enabled"] == "true")
+            st.caption(trans.get("hybrid_vad_help", "The switchboard signals the end of the caller's speech itself, so the secretary answers without waiting for the server to find a silence. It helps when a TV or other steady noise keeps the turn open. If words of the caller are cut, lower the ratio or raise the silence."))
+            if hybrid_vad_on:
+                hv1, hv2 = st.columns(2)
+                with hv1:
+                    server_silence_ms = int(st.session_state.get("slider_vad_silence_duration", get_config("vad_silence_duration_ms", str(DEFAULT_VAD_SILENCE_DURATION_MS))))
+                    hybrid_silence_key = "slider_hybrid_vad_silence"
+                    stored_hybrid_silence_ms = int(st.session_state.get(hybrid_silence_key, get_config("hybrid_vad_silence_ms", DEFAULTS["settings"]["hybrid_vad_silence_ms"])))
+                    if stored_hybrid_silence_ms < server_silence_ms:
+                        st.session_state[hybrid_silence_key] = server_silence_ms   # The hybrid VAD may never cut earlier than the server VAD
+                        set_config("hybrid_vad_silence_ms", server_silence_ms)
+                    db_slider(trans.get("hybrid_vad_silence_label", "Silence that ends the speech (ms):"), "hybrid_vad_silence_ms", hybrid_silence_key,
+                              DEFAULTS["settings"]["hybrid_vad_silence_ms"], int, min_value=server_silence_ms, max_value=max(HYBRID_VAD_SILENCE_MAX_MS, server_silence_ms + HYBRID_VAD_SILENCE_OFFSET_MS), step=50,
+                              help=trans.get("hybrid_vad_silence_help", "It cannot be lower than the VAD Silence Duration above: the hybrid VAD must not cut a sentence earlier than the server would."))
+                with hv2:
+                    db_slider(trans.get("hybrid_vad_ratio_label", "Noise level counted as silence (fraction of the voice level):"), "hybrid_vad_level_ratio", "slider_hybrid_vad_ratio",
+                              DEFAULTS["settings"]["hybrid_vad_level_ratio"], float, min_value=0.1, max_value=0.8, step=0.05)
 
     # --- OWNER & IDENTITY CONFIGURATION ---
     @register_section("owner")
     def _render_section_owner():
         st.subheader(trans.get("owner_settings_title", "👤 Owner"))
-        current_boss_name = get_config("boss_name", "")
+        current_boss_name = get_config(BOSS_NAME_KEY, DEFAULTS["settings"][BOSS_NAME_KEY])
         new_boss_name = st.text_input(trans.get("owner_name_label", "Boss Name:"), value=current_boss_name)
         if new_boss_name != current_boss_name:
-            set_config("boss_name", new_boss_name.strip())
+            set_config(BOSS_NAME_KEY, new_boss_name.strip())
 
         current_owner_type = get_config("owner_type", "private")
         owner_type_opts = trans.get("owner_types", ["private", "professional", "business"])

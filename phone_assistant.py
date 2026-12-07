@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-AI Switchboard Assistant - Intelligent phone handler utilizing Gemini 3.8 Live and Bluetooth HFP.
+AI Switchboard Assistant - Intelligent phone handler utilizing Gemini Live (Gemini 4 Live by default, Gemini 3.8 Live as an option) and Bluetooth HFP.
 Detects incoming calls via D-Bus/oFono, manages audio routing through PipeWire, normalizes
 caller numbers & wildcards, caches SPAM lookups, stores structured caller messages and AI
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 3.9
+Version: 4.0
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -224,7 +224,8 @@ def load_defaults() -> Dict[str, Any]:
 
 DEFAULTS = load_defaults()
 MODEL_CATALOG = DEFAULTS["models"]
-MODEL_LIVE = str(MODEL_CATALOG.get("live", {}).get("model", ""))                          # Real-time voice of the call
+LIVE_MODEL_SETTING = "live_model"                                                         # Settings key with the real-time voice model chosen in the Web GUI
+LIVE_MODEL_MIGRATED_KEY = "live_model_migrated_from"                                      # Settings key that keeps the name of a saved voice model that is no longer offered
 MODEL_TRANSCRIBE_LIVE = str(MODEL_CATALOG.get("online_transcription", {}).get("model", ""))   # Online real-time transcription of the caller (optional mode)
 SPAM_SCORE_THRESHOLD = 65           # Risk score from which a call is tagged as SPAM
 # Texts saved in the call log that the Web GUI also recognizes (gui.py keeps a copy of both constants: keep them in sync).
@@ -246,7 +247,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY")
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "3.9"
+APP_VERSION = "4.0"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -261,7 +262,15 @@ DEFAULT_MEMORY_MAX_CALLS = int(DEFAULTS["settings"]["memory_max_calls"])   # Def
 DEFAULT_MEMORY_DETAIL = DEFAULTS["settings"]["memory_detail"]   # Default detail of each remembered call
 DEFAULT_MEMORY_CALL_CHARS = int(DEFAULTS["settings"]["memory_call_chars"])   # Default maximum characters of the conversation of one remembered call
 DEFAULT_VAD_PREFIX_PADDING_MS = int(DEFAULTS["settings"]["vad_prefix_padding_ms"])      # Default VAD prefix padding (ms)
+HYBRID_VAD_SILENCE_OFFSET_MS = int(DEFAULTS["settings"]["hybrid_vad_silence_offset_ms"])   # The hybrid VAD silence is the one of the server VAD plus this (ms), by default and every time the server one is changed
+BOSS_NAME_KEY = "boss_name"   # Global setting (the same for every language and for both genders of the secretary); its first value is in defaults.json
 DEFAULT_VAD_SILENCE_DURATION_MS = int(DEFAULTS["settings"]["vad_silence_duration_ms"])    # Default VAD silence (ms) before Gemini Live considers that the caller finished speaking
+DEFAULT_HYBRID_VAD_ENABLED = DEFAULTS["settings"]["hybrid_vad_enabled"] == "true"          # Hybrid VAD: the switchboard tells Gemini Live when the caller stopped speaking, without waiting for the server silence
+DEFAULT_HYBRID_VAD_SILENCE_MS = int(DEFAULTS["settings"]["hybrid_vad_silence_ms"])         # Silence (ms) the switchboard needs before it signals the end of the caller's speech
+DEFAULT_HYBRID_VAD_LEVEL_RATIO = float(DEFAULTS["settings"]["hybrid_vad_level_ratio"])     # A chunk quieter than this fraction of the recent speech level counts as silence (so a steady TV level does not keep the turn open)
+DEFAULT_HYBRID_VAD_MIN_SPEECH_MS = int(DEFAULTS["settings"]["hybrid_vad_min_speech_ms"])   # Speech shorter than this (clicks, noise bursts) never signals an end of speech
+DEFAULT_HYBRID_VAD_ENVELOPE_HALF_LIFE_S = float(DEFAULTS["settings"]["hybrid_vad_envelope_half_life_s"])   # Time in which the remembered speech level halves
+MIC_BYTES_PER_MS = 16000 * 2 // 1000        # Microphone audio sent to Gemini Live: 16 kHz, 16-bit, mono
 DEFAULT_PLAYBACK_LEAD_SILENCE_MS = int(DEFAULTS["settings"]["playback_lead_silence_ms"])  # Default silence (ms) written before the first model audio so the Bluetooth link does not swallow the first word
 ASSISTANT_TURN_GAP_SECONDS = 4.0         # Output chunks closer than this belong to the same assistant turn (farewell detection)
 HOLD_ACCEPT_WINDOW_SECONDS = 25.0        # An assistant "I'll wait" phrase only starts a hold if the caller asked to wait this recently
@@ -353,6 +362,44 @@ BT_RESUME_POLL_SECONDS = 2.0            # Pause between checks while waiting for
 BT_RECOVERY_SETTLE_SECONDS = 3.0        # Pause after the clean-start steps before the link is checked again
 BT_REASON_START = "start"               # Reasons written in the log when the link is verified
 BT_REASON_RESUME = "resume"
+# --- Phone pairing / removal from the Web GUI (the GUI writes a command to the settings table, the daemon runs it) ---
+BT_COMMAND_SETTING = "bt_command"                 # JSON written by the Web GUI: {"id", "action", "address", "password_key"}; cleared by the daemon when it starts running it
+BT_RESULT_SETTING = "bt_command_result"           # JSON written by the daemon: {"id", "action", "address", "status", "detail", "passkey", "time"} (status: running / ok / error / busy)
+BT_DEVICES_STATE_KEY = "bt_devices"               # JSON list of the Bluetooth devices BlueZ knows (RAM state, database fallback): read by the Web GUI
+BT_SUDO_FILE_PREFIX = "ai-switchboard-bt-sudo-"   # RAM file <RAM_STATE_DIR>/<prefix><uid>-<command id> (mode 0600) that carries the sudo password of one command; deleted as soon as it is read
+BT_COMMAND_ID_PATTERN = r"^[0-9a-f]{32}$"        # Format of a command id (hex uuid): it is part of a file name, so nothing else is accepted
+BT_ACTIONS = ("scan", "pair", "remove", "reset")  # Commands the Web GUI can send
+BT_STATUS_RUNNING = "running"
+BT_STATUS_OK = "ok"
+BT_STATUS_ERROR = "error"
+BT_STATUS_BUSY = "busy"                           # The command was not run: a call is going on or another command is running
+BT_COMMAND_POLL_SECONDS = 1.0                     # How often the daemon looks for a command from the Web GUI
+BT_SCAN_SECONDS = 15.0                            # Duration of a device search started from the Web GUI
+BT_SCAN_PUBLISH_SECONDS = 1.0                     # While searching, the list of devices is published this often
+BT_PAIR_TIMEOUT_SECONDS = 90.0                    # Longest wait for the pairing (the user must accept it on the phone)
+BT_CONNECT_AFTER_PAIR_TIMEOUT_SECONDS = 30.0      # Longest wait for the connection after pairing
+BT_SERVICE_COMMAND_TIMEOUT_SECONDS = 60.0         # Longest time of one systemctl command of the reset
+BT_SERVICE_SETTLE_SECONDS = 2.0                   # Pause after restarting Bluetooth and oFono, before the audio services are started again
+BT_SYSTEM_SERVICES = ("bluetooth", "ofono")       # System services restarted by the reset (needs administrator rights)
+BT_USER_AUDIO_SERVICES = ("wireplumber", "pipewire", "pipewire-pulse")   # User audio services stopped (in this order) and started again (reverse order) by the reset
+BT_PHONE_MAJOR_DEVICE_CLASS = 2                   # Major device class of a phone in the Bluetooth class of device
+BT_DEVICE_CLASS_MAJOR_SHIFT = 8
+BT_DEVICE_CLASS_MAJOR_MASK = 0x1F
+BT_AGENT_COMMANDS = ("power on", "pairable on", "agent on", "default-agent")   # bluetoothctl lines that prepare the pairing (the same sequence the README gives)
+BT_CONNECT_SUCCESS_PATTERN = r"Connection successful"
+BT_CONNECT_FAILURE_PATTERN = r"Failed to connect"
+BT_PAIR_ANSWER = "yes"                            # Answer to the passkey question: the user compares the code with the one on the phone and accepts it there
+BT_CTL_QUIT_WAIT_SECONDS = 5.0                    # Wait for bluetoothctl to exit after 'quit' before it is killed
+BT_CTL_POLL_SECONDS = 0.2                         # Pause between two checks of the bluetoothctl output
+BT_CTL_READ_BYTES = 4096
+BT_CTL_SETUP_SETTLE_SECONDS = 1.5                 # Wait after the setup lines, so what bluetoothctl answered to them is not taken for the result of the pairing
+BT_PAIR_PASSKEY_PATTERN = r"Confirm passkey (\d+)"
+BT_PAIR_SUCCESS_PATTERN = r"Pairing successful"
+BT_PAIR_FAILURE_PATTERN = r"Failed to pair|AuthenticationFailed|AuthenticationCanceled|AuthenticationRejected|AuthenticationTimeout|ConnectionAttemptFailed|org\.bluez\.Error\.\w+"
+BT_ANSI_PATTERN = r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x01|\x02"   # Colour codes that bluetoothctl writes even when its output is not a terminal
+BT_MAC_PATTERN = r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
+BT_MANAGER_BUSY = threading.Event()               # Set while a Web GUI command runs: the watchdog does not touch the link meanwhile
+BT_WATCHDOG_REF: Dict[str, Any] = {"watchdog": None}   # The running BluetoothWatchdog, so a command can ask it to reconnect at once
 WHISPER_AUTO_LANGUAGE = "auto"          # Whisper.cpp detects the spoken language by itself (bilingual mode)
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -811,6 +858,8 @@ def apply_language_defaults(lang_code: str) -> None:
             if defaults:
                 conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
                 for key, val in defaults.items():
+                    if key == BOSS_NAME_KEY:
+                        continue   # Global setting: a language never changes it
                     db_key = f"{lang_code}_{key}"
                     str_val = json.dumps(val, ensure_ascii=False) if isinstance(val, (list, dict)) else str(val)
                     conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (db_key, str_val))
@@ -947,12 +996,31 @@ def ensure_database_exists(reset_runtime_state: bool = False) -> None:
     c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v39_migrated', '1')")
     if c.rowcount == 1:
         c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='HIGH'", (DEFAULT_VAD_START_SENSITIVITY,))
+    # Hybrid VAD: on by default, with 800 ms of silence (the first default, 500 ms, was below the 750 ms of the server and cut sentences at pauses)
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('hybrid_vad_v40b_migrated', '1')")
+    if c.rowcount == 1:
+        c.execute("UPDATE settings SET value=? WHERE key='hybrid_vad_enabled'", (DEFAULTS["settings"]["hybrid_vad_enabled"],))
+        c.execute("UPDATE settings SET value=? WHERE key='hybrid_vad_silence_ms' AND value='500'", (DEFAULTS["settings"]["hybrid_vad_silence_ms"],))
+    # The silence of the hybrid VAD is the one of the server VAD plus HYBRID_VAD_SILENCE_OFFSET_MS: installs that still hold the previous fixed default (800) follow that rule from now on
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('hybrid_vad_offset_v40_migrated', '1')")
+    if c.rowcount == 1:
+        server_silence_row = c.execute("SELECT value FROM settings WHERE key='vad_silence_duration_ms'").fetchone()
+        server_silence_ms = int(server_silence_row[0]) if server_silence_row and server_silence_row[0].isdigit() else DEFAULT_VAD_SILENCE_DURATION_MS
+        c.execute("UPDATE settings SET value=? WHERE key='hybrid_vad_silence_ms' AND value='800'", (str(server_silence_ms + HYBRID_VAD_SILENCE_OFFSET_MS),))
+    # The boss name is the same in every language and for both genders of the secretary: it used to be saved per language, so installs keep the one in effect now
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('boss_name_global_v40_migrated', '1')")
+    if c.rowcount == 1:
+        language_row = c.execute("SELECT value FROM settings WHERE key='language'").fetchone()
+        old_name_row = c.execute("SELECT value FROM settings WHERE key=?", (f"{language_row[0] if language_row else DEFAULT_LANGUAGE}_{BOSS_NAME_KEY}",)).fetchone()
+        if old_name_row and old_name_row[0].strip():
+            c.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (BOSS_NAME_KEY, old_name_row[0].strip()))
     # Values every start of the daemon sets again (state of the daemon and of the Tor service)
     for setting_key, setting_value in DEFAULTS["runtime_settings"].items():
         c.execute(f"{runtime_insert} INTO settings VALUES (?, ?)", (setting_key, str(setting_value)))
     c.execute(f"{runtime_insert} INTO settings VALUES ('daemon_heartbeat', ?)", (str(time.time()),))
 
     migrate_text_model_choice(conn)
+    migrate_live_model_choice(conn)
 
     conn.commit()
     conn.close()
@@ -1185,7 +1253,7 @@ def get_config(key: str, default_value: str) -> str:
         current_lang = res_lang[0] if res_lang else DEFAULT_LANGUAGE
 
         localized_keys = [
-            "boss_name", "assistant_name", "assistant_gender", "owner_type",
+            "assistant_name", "assistant_gender", "owner_type",
             "priority_keywords", "memory_rules", "business_description",
             "expected_calls", "initial_greeting", "extra_prompt", "text_model",
             "spam_providers",
@@ -1244,6 +1312,35 @@ def model_info(model_id: str) -> Dict[str, Any]:
         if option.get("id") == model_id:
             return option
     return {}
+
+
+def live_model_options() -> List[Dict[str, Any]]:
+    """Voice models of the calls offered by defaults.json."""
+    return list(MODEL_CATALOG.get("live", {}).get("options", []))
+
+
+def default_live_model() -> str:
+    return str(MODEL_CATALOG.get("live", {}).get("default", ""))
+
+
+def live_model_info(model_id: str) -> Dict[str, Any]:
+    """Catalog entry of a voice model ({} when the model is not in defaults.json)."""
+    for option in live_model_options():
+        if option.get("id") == model_id:
+            return option
+    return {}
+
+
+def selected_live_model() -> str:
+    """Voice model chosen in the Web GUI; the catalog default when nothing valid is saved."""
+    chosen = get_config(LIVE_MODEL_SETTING, default_live_model())
+    return chosen if live_model_info(chosen) else default_live_model()
+
+
+def make_live_client(model_info_entry: Dict[str, Any]) -> Any:
+    """Gemini client for a Live connection, on the API version that the catalog gives for that model."""
+    api_version = str(model_info_entry.get("api_version", "") or "").strip()
+    return genai.Client(api_key=API_KEY, http_options={"api_version": api_version}) if api_version else genai.Client(api_key=API_KEY)
 
 
 def model_family(model_id: str) -> str:
@@ -1400,6 +1497,19 @@ def migrate_text_model_choice(conn: sqlite3.Connection) -> None:
         if value not in options:
             conn.execute("UPDATE settings SET value=? WHERE key=?", (new_default, key))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('text_model_migrated_from', ?)", (value,))
+
+
+def migrate_live_model_choice(conn: sqlite3.Connection) -> None:
+    """A saved voice model that is no longer in defaults.json is replaced by the default. The old name is kept
+    (key live_model_migrated_from) so the Web GUI can tell the user once."""
+    options = [str(option.get("id", "")) for option in live_model_options()]
+    new_default = default_live_model()
+    if not options or not new_default:
+        return
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (LIVE_MODEL_SETTING,)).fetchone()
+    if row and row[0] not in options:
+        conn.execute("UPDATE settings SET value=? WHERE key=?", (new_default, LIVE_MODEL_SETTING))
+        conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (LIVE_MODEL_MIGRATED_KEY, row[0]))
 
 
 # =============================================================================
@@ -1695,7 +1805,7 @@ class OnlineTranscriber:
         while not self.stopped and owner.running:
             started = time.time()
             try:
-                async with owner.client_live.aio.live.connect(model=MODEL_TRANSCRIBE_LIVE, config=self._build_config(codes)) as session:
+                async with owner.client_transcribe.aio.live.connect(model=MODEL_TRANSCRIBE_LIVE, config=self._build_config(codes)) as session:
                     self.sessions += 1
                     count_model_request(MODEL_TRANSCRIBE_LIVE)
                     owner.dbg.log("online_connect", model=MODEL_TRANSCRIBE_LIVE, language_codes=codes, vocabulary=self.vocabulary, session=self.sessions)
@@ -2251,22 +2361,370 @@ def restore_speakers_left_silenced() -> None:
         pass
 
 
+# =============================================================================
+# PHONE PAIRING AND REMOVAL FROM THE WEB GUI
+# =============================================================================
+def bluetooth_call_is_active() -> bool:
+    return ACTIVE_ASSISTANT is not None and (getattr(ACTIVE_ASSISTANT, "running", False) or getattr(ACTIVE_ASSISTANT, "passthrough_active", False))
+
+
+def bt_manager_objects() -> Tuple[Any, Dict[Any, Any]]:
+    """System bus and every object BlueZ exports."""
+    bus = dbus.SystemBus()
+    manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+    return bus, manager.GetManagedObjects()
+
+
+def bt_find_adapter(objects: Dict[Any, Any]) -> str:
+    """Object path of the first Bluetooth adapter ('' when there is none)."""
+    for path, interfaces in objects.items():
+        if "org.bluez.Adapter1" in interfaces:
+            return str(path)
+    return ""
+
+
+def bt_find_device_path(objects: Dict[Any, Any], address: str) -> str:
+    """Object path of the device with this address ('' when BlueZ does not know it)."""
+    for path, interfaces in objects.items():
+        props = interfaces.get("org.bluez.Device1")
+        if props is not None and str(props.get("Address", "")).upper() == address.upper():
+            return str(path)
+    return ""
+
+
+def bt_device_summary(props: Any) -> Dict[str, Any]:
+    """One Bluetooth device as the Web GUI shows it."""
+    address = str(props.get("Address", "")).upper()
+    name = str(props.get("Name", "") or "")
+    try:
+        device_class = int(props.get("Class", 0))
+    except (TypeError, ValueError):
+        device_class = 0
+    major_class = (device_class >> BT_DEVICE_CLASS_MAJOR_SHIFT) & BT_DEVICE_CLASS_MAJOR_MASK
+    offers_handsfree = any(str(uuid).lower() == BT_HFP_AG_UUID for uuid in props.get("UUIDs", []))
+    rssi = props.get("RSSI", None)
+    return {
+        "address": address,
+        "name": str(props.get("Alias", "") or name or address),
+        "named": bool(name),
+        "is_phone": major_class == BT_PHONE_MAJOR_DEVICE_CLASS or str(props.get("Icon", "")) == "phone" or offers_handsfree,
+        "paired": bool(props.get("Paired", False)),
+        "trusted": bool(props.get("Trusted", False)),
+        "connected": bool(props.get("Connected", False)),
+        "rssi": int(rssi) if rssi is not None else None,
+    }
+
+
+def bt_list_devices() -> List[Dict[str, Any]]:
+    """Every device BlueZ knows: paired ones first, then by signal strength."""
+    _bus, objects = bt_manager_objects()
+    devices = [bt_device_summary(interfaces["org.bluez.Device1"]) for interfaces in objects.values() if "org.bluez.Device1" in interfaces]
+    devices.sort(key=lambda device: (not device["paired"], not device["is_phone"], -(device["rssi"] if device["rssi"] is not None else -999), device["name"].lower()))
+    return devices
+
+
+def bt_publish_devices() -> None:
+    """Publishes the device list for the Web GUI (RAM, or the database when there is no RAM directory)."""
+    try:
+        payload = json.dumps(bt_list_devices())
+    except Exception as list_error:
+        print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Bluetooth] Could not list the devices: {list_error}{_R}")
+        return
+    if not write_ram_state(BT_DEVICES_STATE_KEY, payload):
+        set_runtime_setting(BT_DEVICES_STATE_KEY, payload)
+
+
+def bt_publish_result(command: Dict[str, Any], status: str, code: str = "", detail: str = "", passkey: str = "") -> None:
+    """Tells the Web GUI how a command goes. 'code' is a short word the GUI translates; 'detail' is the raw text of an error."""
+    set_runtime_setting(BT_RESULT_SETTING, json.dumps({
+        "id": command.get("id", ""), "action": command.get("action", ""), "address": command.get("address", ""),
+        "status": status, "code": code, "detail": detail[:300], "passkey": passkey, "time": time.time(),
+    }))
+
+
+def bt_scan() -> None:
+    """Searches for devices for BT_SCAN_SECONDS, publishing the list every BT_SCAN_PUBLISH_SECONDS."""
+    bus, objects = bt_manager_objects()
+    adapter_path = bt_find_adapter(objects)
+    if not adapter_path:
+        raise RuntimeError("no_adapter")
+    adapter_object = bus.get_object("org.bluez", adapter_path)
+    dbus.Interface(adapter_object, "org.freedesktop.DBus.Properties").Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
+    adapter = dbus.Interface(adapter_object, "org.bluez.Adapter1")
+    try:
+        adapter.StartDiscovery()
+    except dbus.exceptions.DBusException as discovery_error:
+        if "InProgress" not in discovery_error.get_dbus_name():
+            raise
+    try:
+        deadline = time.time() + BT_SCAN_SECONDS
+        while time.time() < deadline:
+            bt_publish_devices()
+            time.sleep(BT_SCAN_PUBLISH_SECONDS)
+    finally:
+        try:
+            adapter.StopDiscovery()
+        except dbus.exceptions.DBusException:
+            pass
+    bt_publish_devices()
+
+
+class BluetoothctlSession:
+    """Runs bluetoothctl with its input and output connected to this program, to follow the same steps the README gives.
+    The passkey question has no end of line, so the output is read in chunks and searched with regular expressions."""
+
+    def __init__(self) -> None:
+        environment = dict(os.environ, LC_ALL="C", TERM="dumb")
+        self.process = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
+        self.buffer = ""
+        self.lock = threading.Lock()
+        self.reader = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader.start()
+
+    def _read_loop(self) -> None:
+        fd = self.process.stdout.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, BT_CTL_READ_BYTES)
+            except OSError:
+                return
+            if not chunk:
+                return
+            text = re.sub(BT_ANSI_PATTERN, "", chunk.decode("utf-8", errors="ignore")).replace("\r", "")
+            with self.lock:
+                self.buffer += text
+
+    def clear(self) -> None:
+        with self.lock:
+            self.buffer = ""
+
+    def send(self, line: str) -> None:
+        self.process.stdin.write((line + "\n").encode("utf-8"))
+        self.process.stdin.flush()
+
+    def wait_for(self, patterns: List[str], timeout: float) -> Tuple[int, str]:
+        """Waits for the first of the patterns. Returns (index of the pattern, matched text) and drops the output up to it; (-1, '') on timeout."""
+        compiled = [re.compile(pattern) for pattern in patterns]
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with self.lock:
+                best: Optional[Tuple[int, int, int, str]] = None
+                for index, regex in enumerate(compiled):
+                    match = regex.search(self.buffer)
+                    if match and (best is None or match.start() < best[1]):
+                        best = (index, match.start(), match.end(), match.group(0) if not match.groups() else match.group(1))
+                if best is not None:
+                    self.buffer = self.buffer[best[2]:]
+                    return best[0], best[3]
+            if self.process.poll() is not None:
+                break
+            time.sleep(BT_CTL_POLL_SECONDS)
+        return -1, ""
+
+    def close(self) -> None:
+        try:
+            self.send("quit")
+            self.process.wait(timeout=BT_CTL_QUIT_WAIT_SECONDS)
+        except Exception:
+            self.process.kill()
+
+
+def bt_pair(command: Dict[str, Any]) -> Tuple[bool, str, str]:
+    """Pairs, trusts and connects a phone that a search already found. Returns (ok, code, detail)."""
+    address = str(command["address"]).upper()
+    _bus, objects = bt_manager_objects()
+    device_path = bt_find_device_path(objects, address)
+    if not device_path:
+        return False, "pair_unknown_device", ""
+    already_paired = bool(objects[dbus.ObjectPath(device_path)]["org.bluez.Device1"].get("Paired", False))
+    session = BluetoothctlSession()
+    try:
+        for line in BT_AGENT_COMMANDS:
+            session.send(line)
+        time.sleep(BT_CTL_SETUP_SETTLE_SECONDS)
+        session.clear()
+        if not already_paired:
+            session.send(f"pair {address}")
+            deadline = time.time() + BT_PAIR_TIMEOUT_SECONDS
+            while True:
+                index, text = session.wait_for([BT_PAIR_PASSKEY_PATTERN, BT_PAIR_SUCCESS_PATTERN, BT_PAIR_FAILURE_PATTERN], max(0.0, deadline - time.time()))
+                if index == 0:
+                    bt_publish_result(command, BT_STATUS_RUNNING, "pair_confirm", passkey=text)   # The GUI shows the code to compare with the phone
+                    session.send(BT_PAIR_ANSWER)
+                elif index == 1:
+                    break
+                elif index == 2:
+                    return False, "pair_failed", text
+                else:
+                    return False, "pair_timeout", ""
+        session.send(f"trust {address}")
+        session.send(f"connect {address}")
+        index, text = session.wait_for([BT_CONNECT_SUCCESS_PATTERN, BT_CONNECT_FAILURE_PATTERN], BT_CONNECT_AFTER_PAIR_TIMEOUT_SECONDS)
+        if index == 0:
+            return True, "pair_ok", ""
+        return True, "pair_ok_not_connected", ""   # Paired and trusted: the watchdog keeps trying to connect it
+    finally:
+        session.close()
+
+
+def bt_remove(address: str) -> Tuple[bool, str, str]:
+    """Disconnects and removes a device from BlueZ. Returns (ok, code, detail)."""
+    bus, objects = bt_manager_objects()
+    device_path = bt_find_device_path(objects, address)
+    adapter_path = bt_find_adapter(objects)
+    if not device_path or not adapter_path:
+        return False, "remove_unknown_device", ""
+    try:
+        dbus.Interface(bus.get_object("org.bluez", device_path), "org.bluez.Device1").Disconnect(timeout=BT_RELEASE_TIMEOUT_SECONDS)
+    except dbus.exceptions.DBusException:
+        pass   # It was not connected
+    try:
+        dbus.Interface(bus.get_object("org.bluez", adapter_path), "org.bluez.Adapter1").RemoveDevice(dbus.ObjectPath(device_path))
+    except dbus.exceptions.DBusException as remove_error:
+        return False, "remove_failed", str(remove_error)
+    return True, "remove_ok", ""
+
+
+def bt_read_sudo_password(command: Dict[str, Any]) -> str:
+    """Takes the sudo password the Web GUI left for this command in RAM and deletes it at once ('' when there is none)."""
+    command_id = str(command.get("id", ""))
+    if not command.get("has_password") or not re.match(BT_COMMAND_ID_PATTERN, command_id) or not os.path.isdir(RAM_STATE_DIR):
+        return ""
+    path = os.path.join(RAM_STATE_DIR, f"{BT_SUDO_FILE_PREFIX}{os.getuid()}-{command_id}")
+    try:
+        with open(path, "r", encoding="utf-8") as password_file:
+            return password_file.read().rstrip("\n")
+    except OSError:
+        return ""
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def bt_restart_system_services(sudo_password: str) -> Tuple[bool, str]:
+    """Restarts Bluetooth and oFono. Needs administrator rights: the password of the Web GUI, or sudo without password."""
+    restart = ["systemctl", "restart", *BT_SYSTEM_SERVICES]
+    if os.geteuid() == 0:
+        command, stdin_text = restart, None
+    elif sudo_password:
+        command, stdin_text = ["sudo", "-S", "-p", ""] + restart, sudo_password + "\n"
+    else:
+        command, stdin_text = ["sudo", "-n"] + restart, None
+    try:
+        result = subprocess.run(command, input=stdin_text, capture_output=True, text=True, timeout=BT_SERVICE_COMMAND_TIMEOUT_SECONDS)
+    except Exception as run_error:
+        return False, str(run_error)
+    return result.returncode == 0, (result.stderr or result.stdout).strip()
+
+
+def bt_reset_services(sudo_password: str) -> Tuple[bool, str, str]:
+    """Same steps as the README: stop the audio services, restart Bluetooth and oFono, start the audio services again.
+    The audio services are always started again, even when the restart of Bluetooth and oFono fails."""
+    subprocess.run(["systemctl", "--user", "stop", *BT_USER_AUDIO_SERVICES], capture_output=True, timeout=BT_SERVICE_COMMAND_TIMEOUT_SECONDS)
+    try:
+        restarted, restart_detail = bt_restart_system_services(sudo_password)
+        time.sleep(BT_SERVICE_SETTLE_SECONDS)
+    finally:
+        subprocess.run(["systemctl", "--user", "start", *reversed(BT_USER_AUDIO_SERVICES)], capture_output=True, timeout=BT_SERVICE_COMMAND_TIMEOUT_SECONDS)
+    time.sleep(BT_SERVICE_SETTLE_SECONDS)
+    ensure_null_sink()
+    if not restarted:
+        return False, "reset_sudo_failed", restart_detail
+    initialize_ofono_modems(retries=1)
+    initialize_bluez_devices()
+    return True, "reset_ok", ""
+
+
+def bt_execute_command(command: Dict[str, Any]) -> Tuple[bool, str, str]:
+    """Runs one validated command of the Web GUI (blocking: the caller runs it in a worker thread). Returns (ok, code, detail)."""
+    action = command["action"]
+    try:
+        if action == "scan":
+            bt_scan()
+            return True, "scan_done", ""
+        if action == "pair":
+            return bt_pair(command)
+        sudo_password = bt_read_sudo_password(command)
+        if command.get("reset_services") or action == "reset":
+            print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Bluetooth] Sudo password from the Web GUI: {'received' if sudo_password else 'not received (sudo without password will be tried)'}{_R}")
+        if action == "remove":
+            ok, code, detail = bt_remove(str(command["address"]).upper())
+            if not ok or not command.get("reset_services"):
+                return ok, code, detail
+            return bt_reset_services(sudo_password)
+        return bt_reset_services(sudo_password)   # action == "reset"
+    except RuntimeError as runtime_error:
+        return False, str(runtime_error), ""
+    except Exception as command_error:
+        return False, "error", str(command_error)
+
+
+def bt_validate_command(command: Any) -> str:
+    """'' when the command is acceptable, otherwise the code of the refusal."""
+    if not isinstance(command, dict) or command.get("action") not in BT_ACTIONS or not re.match(BT_COMMAND_ID_PATTERN, str(command.get("id", ""))):
+        return "bad_request"
+    if command["action"] in ("pair", "remove") and not re.match(BT_MAC_PATTERN, str(command.get("address", ""))):
+        return "bad_request"
+    return ""
+
+
+async def bluetooth_command_loop() -> None:
+    """Runs the pairing, search, removal and reset commands that the Web GUI writes to the settings table. Never during a call, and
+    the watchdog stays quiet while a command runs."""
+    loop = asyncio.get_running_loop()
+    while True:
+        try:
+            raw_command = get_config(BT_COMMAND_SETTING, "")
+            if raw_command:
+                set_runtime_setting(BT_COMMAND_SETTING, "")   # Taken: the Web GUI sees that the command was received
+                try:
+                    command = json.loads(raw_command)
+                except ValueError:
+                    command = None
+                refusal = bt_validate_command(command)
+                if refusal:
+                    bt_publish_result(command if isinstance(command, dict) else {}, BT_STATUS_ERROR, refusal)
+                elif bluetooth_call_is_active():
+                    bt_publish_result(command, BT_STATUS_BUSY, "call_active")
+                elif BT_MANAGER_BUSY.is_set():
+                    bt_publish_result(command, BT_STATUS_BUSY, "busy")
+                else:
+                    BT_MANAGER_BUSY.set()
+                    try:
+                        print(f"{_C_SERVER}[{get_timestamp()}] {ICON_CONN}[Bluetooth] Web GUI command: {command['action']} {command.get('address', '')}{_R}")
+                        bt_publish_result(command, BT_STATUS_RUNNING, command["action"])
+                        ok, code, detail = await loop.run_in_executor(None, bt_execute_command, command)
+                        await loop.run_in_executor(None, bt_publish_devices)
+                        bt_publish_result(command, BT_STATUS_OK if ok else BT_STATUS_ERROR, code, detail)
+                        print(f"{_C_SERVER if ok else _C_WARN}[{get_timestamp()}] {ICON_OK if ok else ICON_WARN}[Bluetooth] Command {command['action']}: {code} {detail}{_R}")
+                    finally:
+                        BT_MANAGER_BUSY.clear()
+                        watchdog = BT_WATCHDOG_REF.get("watchdog")
+                        if watchdog is not None:
+                            watchdog.reset_reconnect_state()   # The next cycle reconnects at once
+        except Exception as loop_error:
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Bluetooth] Command loop error: {loop_error}{_R}")
+        await asyncio.sleep(BT_COMMAND_POLL_SECONDS)
+
+
 async def bluetooth_watchdog_loop() -> None:
     """Runs the Bluetooth watchdog while the daemon is alive (also when the switchboard is paused).
     It stays idle during a call so it never interferes with the audio link. When the daemon starts, or the switchboard is
     resumed, it first checks that the phone link really is up and repeats the steps of a clean start if it is not."""
     watchdog = BluetoothWatchdog()
+    BT_WATCHDOG_REF["watchdog"] = watchdog
     loop = asyncio.get_running_loop()
     last_error = ""
     last_state: Optional[str] = None
 
-    def call_is_active() -> bool:
-        return ACTIVE_ASSISTANT is not None and (getattr(ACTIVE_ASSISTANT, "running", False) or getattr(ACTIVE_ASSISTANT, "passthrough_active", False))
+    call_is_active = bluetooth_call_is_active
 
     while True:
         try:
             state = get_config("daemon_state", "running")
-            call_active = call_is_active()
+            call_active = call_is_active() or BT_MANAGER_BUSY.is_set()   # A pairing / removal started from the Web GUI also keeps the watchdog quiet
             phone_left_alone = state == "paused" and get_config("paused_calls_to_phone", "false") == "true"
             if state == "running" and last_state != "running" and not call_active:
                 reason = BT_REASON_START if last_state is None else BT_REASON_RESUME
@@ -2746,8 +3204,55 @@ def format_passthrough_tag(passthrough_label: str, secondary_tag: str = "") -> s
     return f"{passthrough_label} · {clean_secondary}"
 
 
+class HybridVadTracker:
+    """Client side of the hybrid VAD of Gemini Live: the server keeps detecting where the caller starts to speak, and the
+    switchboard tells it (audio_stream_end) when the caller stopped, so the model answers without waiting for the server to
+    find a silence. A chunk counts as silence when it is below the noise gate or below a fraction of the recent speech level,
+    so a noise that stays at the same level (a TV) does not keep the turn open once the voice is over."""
+
+    def __init__(self, silence_ms: int, level_ratio: float, min_speech_ms: int, envelope_half_life_s: float) -> None:
+        self.silence_ms = silence_ms
+        self.level_ratio = level_ratio
+        self.min_speech_ms = min_speech_ms
+        self.envelope_half_life_s = max(0.1, envelope_half_life_s)
+        self.reset()
+
+    def reset(self) -> None:
+        self.last_voiced_ms = getattr(self, "last_voiced_ms", 0.0)
+        self.speaking = False
+        self.envelope = 0.0
+        self.voiced_ms = 0.0
+        self.silent_ms = 0.0
+
+    def update(self, rms: float, forwarded: bool, chunk_ms: float, noise_gate: float) -> bool:
+        """Feeds one chunk. forwarded is False when the chunk was replaced by silence (gate, echo, protected greeting).
+        Returns True when the end of the caller's speech must be signalled now."""
+        if not forwarded:
+            if self.speaking:
+                self.silent_ms += chunk_ms
+        else:
+            if not self.speaking:
+                self.speaking = True
+                self.envelope = rms
+                self.voiced_ms = 0.0
+                self.silent_ms = 0.0
+            self.envelope *= 0.5 ** ((chunk_ms / 1000.0) / self.envelope_half_life_s)
+            if rms >= max(noise_gate, self.level_ratio * self.envelope):
+                self.voiced_ms += chunk_ms
+                self.silent_ms = 0.0
+                self.envelope = max(self.envelope, rms)
+            else:
+                self.silent_ms += chunk_ms
+        if self.speaking and self.silent_ms >= self.silence_ms:
+            ended = self.voiced_ms >= self.min_speech_ms
+            self.last_voiced_ms = self.voiced_ms   # For the log: how much speech this turn had
+            self.reset()
+            return ended
+        return False
+
+
 class PhoneAssistant:
-    """Main class that handles a single active Bluetooth phone call via Gemini 3.8 Live."""
+    """Main class that handles a single active Bluetooth phone call via Gemini Live (the model chosen in the Web GUI)."""
 
     # State flags whose every change is recorded in the debug trace (see _TracedFlag)
     on_hold = _TracedFlag()
@@ -2764,7 +3269,7 @@ class PhoneAssistant:
         self._post_processed = False
         self.dbg = CallDebugLog(caller_number)
 
-        self.boss_name = get_config("boss_name", "Boss")
+        self.boss_name = get_config(BOSS_NAME_KEY, DEFAULTS["settings"][BOSS_NAME_KEY])
         self.owner_type = get_config("owner_type", "private")
         self.business_description = get_config("business_description", "")
         self.expected_calls = get_config("expected_calls", "")
@@ -3010,6 +3515,12 @@ class PhoneAssistant:
             self.vad_silence_duration_ms = int(get_config("vad_silence_duration_ms", str(DEFAULT_VAD_SILENCE_DURATION_MS)))
         except ValueError:
             self.vad_silence_duration_ms = DEFAULT_VAD_SILENCE_DURATION_MS
+        self.hybrid_vad_enabled = get_config("hybrid_vad_enabled", "true" if DEFAULT_HYBRID_VAD_ENABLED else "false") == "true"
+        self.hybrid_vad = HybridVadTracker(
+            max(knob_int("hybrid_vad_silence_ms", DEFAULT_HYBRID_VAD_SILENCE_MS), knob_int("vad_silence_duration_ms", DEFAULT_VAD_SILENCE_DURATION_MS)),   # Never below the silence of the server: the hybrid VAD must not cut a sentence earlier than the server would
+            float(get_config("hybrid_vad_level_ratio", str(DEFAULT_HYBRID_VAD_LEVEL_RATIO)) or DEFAULT_HYBRID_VAD_LEVEL_RATIO),
+            knob_int("hybrid_vad_min_speech_ms", DEFAULT_HYBRID_VAD_MIN_SPEECH_MS),
+            float(get_config("hybrid_vad_envelope_half_life_s", str(DEFAULT_HYBRID_VAD_ENVELOPE_HALF_LIFE_S)) or DEFAULT_HYBRID_VAD_ENVELOPE_HALF_LIFE_S))
         try:
             self.playback_lead_silence_ms = max(0, int(get_config("playback_lead_silence_ms", str(DEFAULT_PLAYBACK_LEAD_SILENCE_MS))))
         except ValueError:
@@ -3032,7 +3543,10 @@ class PhoneAssistant:
         self.client_recording_path = os.path.join(recordings_dir, f"call_{self.national_number or caller_number}_{ts_str}_client{AUDIO_EXT}")
 
         self.client_text = genai.Client(api_key=API_KEY)
-        self.client_live = genai.Client(api_key=API_KEY, http_options={"api_version": "v1alpha"})
+        self.live_model_id = selected_live_model()                      # Voice model of this call (chosen in the Web GUI); it does not change while the call lasts
+        self.live_model = live_model_info(self.live_model_id)
+        self.client_live = make_live_client(self.live_model)
+        self.client_transcribe = make_live_client(MODEL_CATALOG.get("online_transcription", {}))   # Online transcription of the caller (its own Live session)
 
         self.last_call_json = empty_call_analysis()
 
@@ -3975,8 +4489,14 @@ class PhoneAssistant:
 
                     live_session = self._live_session
                     if live_session is None:
+                        self.hybrid_vad.reset()
                         continue   # The connection with Gemini Live is being re-established: this fraction of audio is dropped
                     await live_session.send_realtime_input(audio=types.Blob(data=out_pcm, mime_type="audio/pcm;rate=16000"))
+                    if self.hybrid_vad_enabled and not self.on_hold:
+                        forwarded = not (is_silence or is_echo or is_protected_greeting)
+                        if self.hybrid_vad.update(raw_rms, forwarded, len(data) / MIC_BYTES_PER_MS, noise_gate):
+                            await live_session.send_realtime_input(audio_stream_end=True)   # The caller stopped speaking: the model can answer now
+                            self.dbg.log("hybrid_vad_end", rms=round(raw_rms, 1), gate=noise_gate, silence_ms=self.hybrid_vad.silence_ms, voiced_ms=round(self.hybrid_vad.last_voiced_ms), assistant_playing=self.currently_playing, since_model_audio_s=round(time.time() - self.last_chunk_audio_time, 1))
 
             except Exception:
                 pass
@@ -5093,14 +5613,14 @@ class PhoneAssistant:
         last_error: Optional[BaseException] = None
         for attempt in range(1, LIVE_CONNECT_ATTEMPTS + 1):
             try:
-                live_session = await stack.enter_async_context(self.client_live.aio.live.connect(model=MODEL_LIVE, config=config))
-                count_model_request(MODEL_LIVE)
+                live_session = await stack.enter_async_context(self.client_live.aio.live.connect(model=self.live_model_id, config=config))
+                count_model_request(self.live_model_id)
                 return live_session
             except asyncio.CancelledError:
                 raise
             except Exception as connect_error:
                 last_error = connect_error
-                record_quota_error(MODEL_LIVE, connect_error)
+                record_quota_error(self.live_model_id, connect_error)
                 print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Live] Could not open the Gemini Live connection (try {attempt} of {LIVE_CONNECT_ATTEMPTS}): {connect_error}{_R}", flush=True)
                 if attempt < LIVE_CONNECT_ATTEMPTS:
                     await asyncio.sleep(LIVE_CONNECT_RETRY_SECONDS)
@@ -5168,7 +5688,7 @@ class PhoneAssistant:
                   f"Reconnecting ({'resuming the session' if self._live_resume_handle else 'rebuilding the context'})...{_R}", flush=True)
             connected_at = 0.0
             try:
-                async with self.client_live.aio.live.connect(model=MODEL_LIVE, config=self._build_resume_config()) as new_session:
+                async with self.client_live.aio.live.connect(model=self.live_model_id, config=self._build_resume_config()) as new_session:
                     connected_at = time.time()
                     await self._announce_resumed_session(new_session)
                     await self.receive_audio_and_tools(new_session)
@@ -6447,11 +6967,13 @@ class PhoneAssistant:
         if speech_config is None:
             speech_config = types.SpeechConfig(voice_config=voice_config)
 
+        live_thinking_level = str(self.live_model.get("thinking_level") or "").strip().upper()
         config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=types.Content(parts=[types.Part(text=instruction)]),
             tools=tools_list,
             speech_config=speech_config,
+            thinking_config=types.ThinkingConfig(thinking_level=live_thinking_level) if live_thinking_level else None,   # None = not sent (Gemini 4 Live then answers as MINIMAL)
             realtime_input_config=types.RealtimeInputConfig(
                 automatic_activity_detection=types.AutomaticActivityDetection(
                     start_of_speech_sensitivity=start_sens_enum,
@@ -6468,9 +6990,10 @@ class PhoneAssistant:
         self._live_config = config
 
         self.dbg.log(
-            "live_config", app_version=APP_VERSION, model=MODEL_LIVE, voice=voice_name, voice_source=voice_source, language=self.current_lang,
+            "live_config", app_version=APP_VERSION, model=self.live_model_id, api_version=self.live_model.get("api_version") or None, thinking_level=self.live_model.get("thinking_level") or None, voice=voice_name, voice_source=voice_source, language=self.current_lang,
             speech_language_code_sent=speech_lang_code or None,
             vad={"start": self.vad_start_sens, "end": self.vad_end_sens, "prefix_ms": self.vad_prefix_padding_ms, "silence_ms": self.vad_silence_duration_ms},
+            hybrid_vad={"enabled": self.hybrid_vad_enabled, "silence_ms": self.hybrid_vad.silence_ms, "level_ratio": self.hybrid_vad.level_ratio, "min_speech_ms": self.hybrid_vad.min_speech_ms},
             caller_gain=self.caller_gain, noise_gate_base=self.noise_gate_base, gate_hangover_chunks=self.mic_gate_hangover_chunks,
             echo_suppression=self.software_echo_suppression, protect_greeting=self.protect_initial_greeting,
             transcription_mode=self.final_transcription_mode, whisper_signals=self.whisper_signals, whisper_bin=WHISPER_BIN or None,
@@ -7110,7 +7633,8 @@ def print_models_in_use() -> None:
     """Tells at start which Google model does what and which plan the user declared (the Web GUI shows the same with the limits)."""
     text_model = get_config("text_model", default_text_model())
     plan = get_config("api_plan", "free")
-    print(f"{_C_SERVER}{ICON_INFO}Models: voice of the calls = {MODEL_LIVE} | text (SPAM check, summaries) = {text_model} | API plan declared = {plan}{_R}")
+    live_model = selected_live_model()
+    print(f"{_C_SERVER}{ICON_INFO}Models: voice of the calls = {live_model} (API {live_model_info(live_model).get('api_version') or 'default'}) | text (SPAM check, summaries) = {text_model} | API plan declared = {plan}{_R}")
     if get_config("final_transcription_mode", "disabled") == "online_realtime":
         print(f"{_C_SERVER}{ICON_INFO}Models: online transcription = {MODEL_TRANSCRIBE_LIVE}{_R}")
     if plan == "free":
@@ -7118,6 +7642,9 @@ def print_models_in_use() -> None:
     migrated_from = get_config("text_model_migrated_from", "")
     if migrated_from:
         print(f"{_C_WARN}{ICON_WARN}The saved text model '{migrated_from}' is no longer offered: '{text_model}' is used now.{_R}")
+    live_migrated_from = get_config(LIVE_MODEL_MIGRATED_KEY, "")
+    if live_migrated_from:
+        print(f"{_C_WARN}{ICON_WARN}The saved voice model '{live_migrated_from}' is no longer offered: '{live_model}' is used now.{_R}")
     if get_config("spam_filter_mode", "false") == "true":
         print(f"{_C_WARN}{ICON_INFO}SPAM filter mode is ON: calls stay on the phone except SPAM (unknown numbers: {get_config('spam_filter_unknown', SPAM_FILTER_UNKNOWN_CHOICES[0])}).{_R}")
 
@@ -7189,7 +7716,7 @@ if __name__ == "__main__":
         print(f"{_C_ERR}{ICON_ERR}Error: GEMINI_API_KEY environment variable not set.{_R}")
         sys.exit(1)
 
-    if not MODEL_LIVE or not default_text_model():
+    if not default_live_model() or not default_text_model():
         print(f"{_C_ERR}{ICON_ERR}Error: {DEFAULTS_FILE} is missing or unreadable.{_R}")
         sys.exit(1)
 
@@ -7221,6 +7748,7 @@ if __name__ == "__main__":
     asyncio.set_event_loop(main_loop)
     main_loop.create_task(daemon_heartbeat_loop(main_loop))
     main_loop.create_task(bluetooth_watchdog_loop())
+    main_loop.create_task(bluetooth_command_loop())
     main_loop.create_task(auto_cleanup_loop())
 
     dbus_thread = threading.Thread(target=run_dbus_loop, args=(main_loop,), daemon=True)

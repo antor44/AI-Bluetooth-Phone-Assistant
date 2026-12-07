@@ -1,19 +1,19 @@
 # 📞 AI Bluetooth Phone Assistant & Switchboard
 
-![Version: 3.9](https://img.shields.io/badge/Version-3.9-brightgreen.svg)
+![Version: 4.0](https://img.shields.io/badge/Version-4.0-brightgreen.svg)
 ![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-green.svg)
 ![Linux Only](https://img.shields.io/badge/Platform-Linux-orange.svg)
 
-Author: Antonio R. | Version: 3.9 | License: GPL 3.0
+Author: Antonio R. | Version: 4.0 | License: GPL 3.0
 
-An advanced, real-time AI telephone secretary designed to handle your mobile calls via Bluetooth. Utilizing **Google Gemini 3.8 Live** for conversational AI and optional extra transcription (online live transcription by Google, a second transcription at the end of the call, or local **whisper.cpp**), this system acts as a fully autonomous switchboard: it answers calls, filters SPAM, takes messages in a dedicated inbox, maintains configurable context-aware memory with AI summaries for repeat callers, and provides a sleek Web GUI to manage your communications and server state.
+An advanced, real-time AI telephone secretary designed to handle your mobile calls via Bluetooth. Utilizing **Google Gemini 4 Live** (with Gemini 3.8 Live as a one-click option) for conversational AI and optional extra transcription (online live transcription by Google, a second transcription at the end of the call, or local **whisper.cpp**), this system acts as a fully autonomous switchboard: it answers calls, filters SPAM, takes messages in a dedicated inbox, maintains configurable context-aware memory with AI summaries for repeat callers, and provides a sleek Web GUI to manage your communications and server state.
 
 > ⚠️ **EXPERIMENTAL SOFTWARE — USE AT YOUR OWN RISK**
 > 
 > This is an experimental project distributed as-is, without warranty. It may contain bugs, missed-call scenarios, transcription errors, or other untested edge cases. Several advanced features — specifically **real-time SPAM database checking, Whitelist/Blacklist/Wildcard filtering, and Contact-Specific Custom Instructions** — are implemented but have not been thoroughly verified in real-world conditions.
 >
-> The assistant depends on **Google's Gemini 3.8 Live service**, which is outside the author's control. Although uncommon, the connection or the model itself may occasionally fail or slow down to unusable levels. These problems originate on Google's side and are not caused by this software. In the author's experience, a paid API key or account makes no noticeable difference compared with the free tier.
+> The assistant depends on **Google's Gemini Live service**, which is outside the author's control. Although uncommon, the connection or the model itself may occasionally fail or slow down to unusable levels. These problems originate on Google's side and are not caused by this software. In the author's experience, a paid API key or account makes no noticeable difference compared with the free tier.
 >
 > Users are responsible for compliance with applicable local laws regarding call recording, transcription, and AI-assisted call handling. The safest default profile is: **incoming calls only**, clear first-message disclosure to the caller, and minimal data retention.
 
@@ -54,7 +54,7 @@ An advanced, real-time AI telephone secretary designed to handle your mobile cal
 1. Check the [requirements and supported hardware](#requirements).
 2. Run the [automated installer](#installation) and reboot.
 3. Get your [Gemini API key](#api-key).
-4. [Pair your phone](#pairing) from the terminal with `bluetoothctl`.
+4. [Pair your phone](#pairing): the easiest way is the mouse-only [pairing from the Web GUI](#pairing-gui) (open the GUI first, step 5); the manual alternative is the terminal with `bluetoothctl`.
 5. [Launch the switchboard](#running) and open the Web GUI (port 8501).
 6. Optional: set up [remote access](#access) and the [Android app](#android-app) (read the [security notes](#security) first), and browse the [User Manual](#user-manual) to tune the assistant.
 
@@ -107,7 +107,9 @@ To overcome these commercial barriers (but not, of course, the legal ones), I ha
 
 ### Main Features
 
-* **🗣️ Real-Time Voice AI (`gemini-3.8-live`):** Low-latency bidirectional conversation with a voice you choose among the 30 voices of Gemini 3.8 Live (see [Choosing the Voice of the Secretary](#voice-choice)), accent profile, and VAD/audio tuning from the Web GUI.
+* **🆕 Gemini 4 Live (new in 4.0):** the voice of the calls now uses **`gemini-4-live`** by default, which answers much faster than 3.8. **`gemini-3.8-live`** (the model of version 3.9) stays available: choose it in the *🤖 Models in use* panel and it is used from the next call.
+* **📲 Pair and remove phones with the mouse (new in 4.0):** the *Phone Bluetooth connection* section of the Web GUI searches for devices, pairs the phone you click and removes the old one (restarting Bluetooth, oFono and the audio services), without the terminal. See [Pairing from the Web GUI](#pairing-gui).
+* **🗣️ Real-Time Voice AI (`gemini-4-live` or `gemini-3.8-live`):** Low-latency bidirectional conversation with a voice you choose among the 30 prebuilt voices (see [Choosing the Voice of the Secretary](#voice-choice)), accent profile, and VAD/audio tuning from the Web GUI.
 * **⏱️ Long calls:** the AI conversation is not cut when Google closes its connection after about 10 minutes. No call lasts more than 30 minutes.
 * **👋 Natural greeting:** choose between an exact greeting (for legal notices) and an adaptive one that sounds like a person. The style can be set in general, for each category or for each whitelist number or wildcard.
 * **📱 Calls left to the phone:** mark a whitelist number (or all calls while the switchboard is paused) and the call stays on your phone with its own audio.
@@ -232,7 +234,7 @@ cd AI-Bluetooth-Phone-Assistant
 chmod +x install_system_deps.sh my_gui.sh
 ```
 ```bash
-# Standard installation (uses Gemini 3.8 Live native transcription, skips whisper.cpp compilation):
+# Standard installation (uses Gemini Live native transcription, skips whisper.cpp compilation):
 ./install_system_deps.sh
 ```
 ```bash
@@ -316,7 +318,7 @@ pip install google-genai aiohttp curl_cffi streamlit lameenc "protobuf>=5.26.1,<
 <a id="api-key"></a>
 ## 🔑 4. Gemini API Key, Models, Pricing & Privacy
 
-This application relies on the **Google Gemini API**. It uses **`gemini-3.8-live`** for real-time, low-latency voice conversation and one **text model** for everything done outside the live conversation: SPAM evaluation, the analysis and summary of each call and, if you choose that transcription mode, the correction of the transcript at the end of the call. The names of all the models, with their reference limits and prices, are in the file `defaults.json` (which also holds the initial values of the settings, shared by the switchboard and the Web GUI): it is the only place to edit if Google renames or retires a model.
+This application relies on the **Google Gemini API**. It uses **`gemini-4-live`** (or **`gemini-3.8-live`**, your choice) for real-time, low-latency voice conversation and one **text model** for everything done outside the live conversation: SPAM evaluation, the analysis and summary of each call and, if you choose that transcription mode, the correction of the transcript at the end of the call. The names of all the models, with their reference limits and prices, are in the file `defaults.json` (which also holds the initial values of the settings, shared by the switchboard and the Web GUI): it is the only place to edit if Google renames or retires a model.
 
 ### 1. How to Obtain and Set Your API Key
 1. Go to **[Google AI Studio](https://aistudio.google.com/)**.
@@ -332,10 +334,11 @@ The Web GUI has a **🤖 Models in use** panel (settings column). It shows which
 
 | Task | Model | Can you change it? |
 |---|---|---|
-| Voice of the calls | `gemini-3.8-live` | No |
+| Voice of the calls | `gemini-4-live` (default) or `gemini-3.8-live` | Yes, in the panel (applies from the next call) |
 | Online transcription of the caller (optional) | `gemini-3.5-transcribe-live` | Only on or off, in *Transcription Mode* |
 | SPAM check, call analysis and summary, end-of-call text | `gemini-3.5-flash-lite` (recommended), `gemini-4-hydrogen` or `gemma-4-26b-a4b-it` | Yes, in the panel |
 
+*   **`gemini-4-live`** is the default voice model. It is a unified real-time audio model: its default mode (the one used here, `thinking_level` not sent, which Google documents as the same as `MINIMAL`) cuts the time to the first audio by more than 3 times compared to Gemini 3.8 Live and adds an upgraded voice activity detection for noisy telephone (8 kHz) audio. The deeper reasoning levels (`LOW`, `MEDIUM`, `HIGH`) are **not** used: they need asynchronous tools and a different turn tracking that this program does not implement. Its pricing is the one on Google's page (below). It is new: if a call sounds odd, switch to **`gemini-3.8-live`** in the panel, the model that version 3.9 was tested with.
 *   **`gemini-3.5-flash-lite`** is fast, understands audio (needed to correct the transcript at the end of the call) and has a paid plan for private use.
 *   **`gemma-4-26b-a4b-it`** has many more free requests per day, but it cannot listen to the recording (no end-of-call correction with Gemini), follows the requested answer format less strictly and **exists only on the free plan**: there is no paid plan to choose, so the free-plan terms always apply (see the next point).
 *   **`gemini-4-hydrogen`** is more powerful and about 5 times more expensive than `gemini-3.5-flash-lite` (see the prices below). It has a free tier and a paid plan. Google does not publish its free limits, so check them in AI Studio before relying on it. For the SPAM check and the summaries the recommended model is enough; Hydrogen is there for those who want to try it.
@@ -353,6 +356,7 @@ Google no longer publishes the free limits per model in its documentation: the r
 
 | Model | Free limit (reference) |
 |---|---|
+| `gemini-4-live` | not published per model (check AI Studio) |
 | `gemini-3.8-live` | no daily request limit; ~65,000 tokens per minute |
 | `gemini-3.5-transcribe-live` | no daily request limit; ~20,000 tokens per minute |
 | `gemini-3.5-flash-lite` | 500 requests per day, 15 per minute, ~250,000 tokens per minute |
@@ -366,7 +370,8 @@ Google no longer publishes the free limits per model in its documentation: the r
 
 <a id="pricing"></a>
 ### 5. Approximate Pricing (Pay-As-You-Go)
-*   **Real-Time Voice Calls (`gemini-3.8-live`):**
+*   **Real-Time Voice Calls (`gemini-4-live`):** audio input $3.00 / 1M tokens (~$0.005 per minute of connected call audio, silence included) and audio output $12.00 / 1M tokens (~$0.018 per minute of assistant speech), according to Google's model page. The token prices are the same as those of Gemini 3.8 Live; the only figure that differs in `defaults.json` is the per-minute input one (0.005 here, 0.0045 for 3.8), because that is what each page states.
+*   **Real-Time Voice Calls (`gemini-3.8-live`, optional):**
     *   *Audio Input:* $3.00 / 1M tokens (~$0.0045 per minute of connected call audio, silence included; Google rounds this figure to ~$0.005/min).
     *   *Audio Output:* $12.00 / 1M tokens (~$0.018 per minute of assistant speech).
     *   *(A typical short 2-minute phone call costs around $0.04–$0.06; longer calls with many turns cost more because the Live API re-processes the accumulated session context on each turn and also bills small text/instruction tokens).*
@@ -385,11 +390,32 @@ Prices change: check [Google's pricing page](https://ai.google.dev/gemini-api/do
 <a id="pairing"></a>
 ## 📲 5. Pairing Your Phone (Bluetooth)
 
+There are two ways to pair the phone:
+
+1. **From the Web GUI (the easiest, recommended):** everything is done with the mouse, no commands. See [Pairing from the Web GUI](#pairing-gui). It also lets you remove the old phone and restart the Bluetooth and audio services when you change phones.
+2. **From the terminal with `bluetoothctl` (manual alternative):** the reference procedure, useful if the Web GUI cannot pair your phone. See [Pairing a Phone with `bluetoothctl`](#pairing-bluetoothctl).
+
+> 💡 Since the Web GUI is served by `./my_gui.sh`, launch the switchboard first (see [Running the Switchboard](#running)), open the GUI and use the section **Phone Bluetooth connection → 📲 Pair or remove phones**.
+
+<a id="pairing-gui"></a>
+### Pairing from the Web GUI (new in 4.0, the easiest way)
+You can pair a phone without the terminal, using only the mouse. In the **Phone Bluetooth connection** section open **📲 Pair or remove phones** (the switchboard must be running):
+
+1. On the phone, turn Bluetooth on and keep its Bluetooth settings screen and the screen open.
+2. Press **🔍 Search for devices**. For about 15 seconds the list fills with the phones nearby (tick *Show also devices that are not phones or have no name* to see everything). You may need to turn on the search for devices on the phone too; if the phone is not found, turn the phone's Bluetooth off and on again, and if the search keeps failing restart the server.
+3. Press **Pair** next to your phone. The panel shows a code: check that it is the same on the phone and **accept the request on the phone**. The switchboard answers *yes* to the question of the terminal by itself, then trusts and connects the phone, which are the same steps as below.
+
+Behind the buttons the switchboard runs exactly the `bluetoothctl` sequence of the next section. Nothing is done while a call is in progress. The panel has an option, on by default, to allow all this; turn it off if you prefer to pair only from the terminal.
+
+> ⚠️ This function could not be tested against every phone model. If the pairing from the panel fails, use the terminal procedure below, which is the reference one.
+
+**Removing the old phone** (see [Switching phones](#switching-phones)): in the same panel, under *Remove a phone and reset audio and telephony*, press **Remove** next to the old phone and confirm. With the box *Also restart Bluetooth, oFono and the audio services* ticked (recommended) the switchboard also does the restart of the commands below. Restarting Bluetooth and oFono needs administrator rights: if your user cannot use `sudo` without a password, type the sudo password in the box of the panel (leave it empty if your user does not need one). It travels in a file in RAM (`/dev/shm`, readable only by your user) that is deleted as soon as the switchboard reads it; it is never saved in the database or on disk. The button *Only restart Bluetooth, oFono and audio services* does that restart without removing any phone.
+
 <a id="pairing-bluetoothctl"></a>
-### Pairing a Phone with `bluetoothctl` (Crucial!)
+### Pairing a Phone with `bluetoothctl` (the reference procedure)
 Establishing an active bidirectional Hands-Free profile between Linux and your smartphone requires explicit agent authentication via `bluetoothctl`.
 
-*Desktop GUI tools typically fail to negotiate the bidirectional HFP voice channel properly. Always pair from the terminal:*
+*Desktop GUI tools typically fail to negotiate the bidirectional HFP voice channel properly. If the pairing from the Web GUI does not work with your phone, pair from the terminal:*
 
 1. **Launch `bluetoothctl`:**
    ```bash
@@ -848,12 +874,13 @@ The voice of the secretary is chosen in the Web GUI (see [Choosing the Voice of 
     * The word lists used to recognise goodbyes, waits and the caller's replies (the `words` section of `assistant.json`) are also merged from the allowed languages, taking each one from its own language folder (all the installed languages if the box is blank); nothing is added to the main language file. The `foreign_noise` list is not used in this mode, because a word in another language is real speech then. Texts of the system (such as *Call successfully finished*) stay in the system language. A language without folder relies on Gemini's own hang-up decision and on the text model's vote.
     * The summaries and the SPAM analysis stay in the system language. When the caller spoke another language, the messages saved for you and the transcript are translated into the system language at the end of the call (next point).
     * **Translation into the main language (Web GUI → Identity, *Translate calls in other languages into the main language*, on by default):** at the end of the call the analysis notes the language the caller spoke. If it is not the system language, one extra request to the text model translates the lines of the conversation (both sides) and the messages. The messages are saved translated and the original is kept under them, in small letters. The transcript is shown in reading mode as two columns, original and translation; when you edit phrases, only the original is edited, and a phrase you change loses its translation. If every word of the call was in the system language, no request is made. If the text model fails or its daily quota is used up, the originals stay as they were. The translation is made by an AI and may contain mistakes; the call memory keeps using the original text. The Android app receives the translated message. A message is first saved as the secretary wrote it, so an alert that arrives while the call is still going on may show the original.
-* **Known Gemini 3.8 Live voice limitation:** The accent and pitch/tone of the voice may occasionally drift during a call. This is a known limitation of the **Gemini 3.8 Live** model itself and is especially noticeable with the **female voice in Spanish**.
+* **Known Gemini Live voice limitation:** The accent and pitch/tone of the voice may occasionally drift during a call. This was observed with **Gemini 3.8 Live** and is especially noticeable with the **female voice in Spanish**. Whether Gemini 4 Live behaves the same has not been checked yet.
+* **Gemini Live may occasionally not answer:** in some calls the model stays silent for several seconds after a sentence of the caller that the server did transcribe, most often with very short ones such as "No.". The switchboard then asks "are you still there?" after 12 s, as it does with any silence. It is intermittent, it is not caused by the noise, and it was seen with both Gemini 4 Live and Gemini 3.8 Live, so changing the voice model does not remove it.
 
 <a id="voice-choice"></a>
 #### Choosing the Voice of the Secretary
 
-In the Web GUI, **Identity** section, under *Assistant gender*, there is the menu **Assistant voice**. It lets you pick the voice the secretary uses on the phone among the prebuilt voices of Gemini 3.8 Live.
+In the Web GUI, **Identity** section, under *Assistant gender*, there is the menu **Assistant voice**. It lets you pick the voice the secretary uses on the phone among the 30 prebuilt voices listed in `defaults.json` (their gender was checked with Gemini 3.8 Live; Gemini 4 Live also offers over 2,000 more voices, which are not listed yet).
 
 * **Only the voices of the gender you chose:** with *Assistant gender* on female the menu lists the 13 female voices, and on male the 17 male voices. The first option, **Voice of the gender**, is what you had until now: the female or male voice defined for your language in `voice_names` (the menu shows its name, for example *Voice of the gender (Aoede)*). Each voice is followed, in brackets, by its tone and its pitch, for example *Kore (firm, middle pitch)*. The complete lists are in the tables below.
 * **Nothing changes until you pick one:** a new installation and every update start on *Voice of the gender*.
@@ -1092,7 +1119,7 @@ None of them changes the live decisions. The switchboard's rules for hold, retur
 ### 🛠️ Web GUI Maintenance: Daemon, SPAM Check & Linux Update
 
 *   **Stop and start the daemon:** *Stop Daemon* stops the switchboard (the panel stays open) and *Start Daemon* starts it again from the panel. When it stops, the switchboard releases the Bluetooth link of the phone so the phone uses its own speaker and microphone again; when it starts, it connects the phone again by itself. If your installation does not allow starting it from the panel, *Stop Daemon* first shows a clear warning that it will not be possible to start it again from there.
-*   **Choose what you see and in which order:** the folded block *👁️ Visible sections*, at the top of the page, lists the sections of each column with a box and the arrows ▲ ▼. A section you untick is not built at all, so the page loads faster (the saving is noticeable on a phone); its settings are kept and keep working. *Show all sections* brings everything back. The arrows move a section up or down **inside its own column** (it does not jump to another column): the order is saved at once in the database and kept after restarting. On a phone, where the columns are shown one below the other, the order is column 1, then 2, then 3. *Restore the original order* goes back to the default arrangement.
+*   **Choose what you see and in which order:** the folded block *👁️ Visible sections*, at the top of the page, lists the sections of each column with a box and the arrows ▲ ▼. A section you untick is not built at all, so the page loads faster (the saving is noticeable on a phone); its settings are kept and keep working. *Show all sections* brings everything back. The arrows move a section up or down **inside its own column** (it does not jump to another column): the order is saved at once in the database and kept after restarting. On a phone, where the columns are shown one below the other, the order is column 1, then 2, then 3. *Restore the original order* goes back to the default arrangement. Since version 4.0 the default order of the third column is: Identity, Owner, Wait before answering, PC speaker monitoring, Audio/Echo/VAD tuning, Switchboard & Linux server control, Phone Bluetooth connection, Remote access (Tor), Linux system update, Network SPAM protection, SPAM filter mode, Data Cleanup, Models in use, Transcription mode, Priority keywords and Call memory & category rules. An order you already saved is kept; *Restore the original order* applies the new one.
 *   **Check SPAM of a call:** every call of the log has a *Check SPAM* button. It copies the number into the *Test Phone Number Against SPAM Providers* box (settings column) and opens it, so you only press *Run SPAM Test*.
 *   **Data cleanup (manual and automatic):** the *Data Cleanup* section has two numbers (days of audio and days of call records to keep, saved in the database) and three buttons that delete right now. The tick *Clean up automatically once a day* (off by default) makes the switchboard do the same by itself when it starts and then every 24 hours, never during a call, and writes a `[Cleanup]` line with the totals. Messages are matched by their own date, not only by their call. The automatic cleanup never deletes unread messages; the *Delete Records* button deletes the old ones, read or not.
 *   **Update Linux:** the *Linux system update* panel runs `apt update` and `apt upgrade`, asks for the sudo password, and shows the progress live. At the end it says if everything went well or lists the lines with errors, and tells you if a reboot is needed. It refuses to start while a call is in progress. Do not turn the server off while it runs.
@@ -1122,12 +1149,16 @@ Changes apply from the **next call**. Change **one setting at a time**, in small
 | **VAD Prefix Padding (ms)** | 250 | 50 – 1000 | How much speech she must hear before accepting that the caller started speaking. |
 | **VAD End Sensitivity** | HIGH | HIGH / LOW | How easily she decides that the caller stopped speaking. |
 | **VAD Silence Duration (ms)** | 750 | 200 – 2000 (steps of 50) | How long a silence must last before she decides that the caller finished. |
+| **Hybrid VAD** | on | on / off | The switchboard itself tells Gemini Live when the caller stopped speaking (see *Hybrid VAD* below). |
+| **Hybrid VAD · Silence that ends the speech (ms)** | 850 | from *VAD Silence Duration* to 1500 (steps of 50) | How long the switchboard must hear silence before it signals the end of the caller's speech. It is *VAD Silence Duration* plus 100 ms, and every time you change *VAD Silence Duration* it becomes that value plus 100 ms again (you can then adjust it). It can never be lower than *VAD Silence Duration*. |
+| **Hybrid VAD · Noise level counted as silence** | 0.35 | 0.1 – 0.8 (steps of 0.05) | A sound quieter than this fraction of the recent voice level counts as silence, so a steady noise such as a TV does not keep the turn open. |
 
 #### Quick troubleshooting
 
 | What you notice | What to try (one change at a time) |
 | :--- | :--- |
 | She answers too slowly | Lower *VAD Silence Duration* by 50–100 ms; keep *End Sensitivity* HIGH. |
+| She waits a long time to answer when a TV or other steady noise is on | Keep *Hybrid VAD* on. If it still waits, raise *Noise level counted as silence* to 0.45–0.5. If it cuts the end of the caller's words, lower it or raise *Silence that ends the speech*. |
 | She answers while the caller is still thinking or dictating numbers | Raise *VAD Silence Duration* to 1100–1500 ms and set *End Sensitivity* to LOW. |
 | She misses quiet callers or their first words | Raise *Caller Mic Gain* by 0.5 or lower the *Base Noise Gate* by 5; set *Start Sensitivity* to HIGH or try a lower *Prefix Padding*. |
 | She reacts to the hiss of the line or to clicks; nonsense or `[Noise Filtered]` in the transcript | Raise the *Base Noise Gate* by 5; keep *Start Sensitivity* on LOW (default) and *Prefix Padding* at its default (250) or higher; lower the gain if the voice sounds distorted. For a TV or voices behind the caller see [below](#tv-or-voices-behind-the-caller). |
@@ -1153,6 +1184,8 @@ Every setting is a compromise (fast vs. patient, sensitive vs. noise-proof), and
 **VAD Start Sensitivity.** **LOW (default):** she needs clearer speech to decide that somebody started talking: fewer false triggers from clicks, coughs or noise, so she is interrupted less, but a soft-spoken caller may be noticed late. **HIGH:** quieter and shorter sounds count as speech: she reacts faster and is less likely to stay waiting when the caller gives short or hesitant answers, but noise can interrupt her.
 
 **VAD Prefix Padding.** Despite its name, this is the **minimum amount of speech she must hear before accepting that the caller started talking** (it is not a recording buffer). **Lower values** (50–200 ms): very short words such as "yes", "no" or "hello" are noticed, but short noises also count. **Higher values** (500 ms or more): short noises are ignored, but a very short word may be missed.
+
+**Hybrid VAD (new in 4.0, on by default).** Its silence is never lower than *VAD Silence Duration*: in tests, a hybrid silence below the 750 ms of the server cut sentences at the pauses of the caller, so the hybrid VAD must never decide the end of the speech earlier than the server would; it only gains time when a noise keeps the server waiting. The Gemini Live server normally decides by itself that the caller finished, after it finds a silence of *VAD Silence Duration*. With a loud TV or other steady noise that silence may never come, and the secretary stays quiet. With the *hybrid VAD* the server keeps detecting where the caller **starts**, and the switchboard tells it (`audio_stream_end`) when the caller **stopped**. The switchboard decides it when, after real speech (at least 250 ms), it hears *Silence that ends the speech* with nothing above the noise gate **or** above *Noise level counted as silence* times the recent voice level. Short noises never signal anything, and if this detector does not trigger, the server detection works as a fallback. Google warns that a client detector that is too aggressive can cut speech: if that happens, lower the fraction or raise the silence, or turn the option off. It cannot separate a voice from a noise that is as loud as the voice: for that, raise the *Base Noise Gate* or reduce the volume of the TV.
 
 **VAD End Sensitivity and VAD Silence Duration.** These two work together and are the main controls of the **answer speed**. *End Sensitivity* says how readily a pause counts as the end of the sentence, and *Silence Duration* says how long that pause must last.
 * **Faster answers:** End Sensitivity HIGH and a short silence (400–600 ms). Risk: she answers while the caller is only taking a breath or thinking, and cuts into names, phone numbers or spelled words.
@@ -1274,7 +1307,7 @@ No setting can restore what never arrived: a call from a quiet place with good s
 
 ```text
 /AI-Bluetooth-Phone-Assistant
-├── phone_assistant.py          # Main daemon (handles HFP, D-Bus, and Gemini 3.8 Live)
+├── phone_assistant.py          # Main daemon (handles HFP, D-Bus, and Gemini Live)
 ├── my_gui.sh                   # Main GUI Launcher Script (Desktop and Headless/LAN aware)
 ├── gui.py                      # Web Control Panel (Streamlit GUI interface)
 ├── defaults.json               # Initial values of the settings (shared by the daemon and the Web GUI), the list of Gemini Live voices and the Google models used, with their reference limits and prices
