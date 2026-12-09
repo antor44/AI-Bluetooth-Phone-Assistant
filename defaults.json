@@ -24,7 +24,7 @@
     "daemon_heartbeat": "0",
     "caller_gain": "1.5",
     "noise_gate_base": "55",
-    "vad_start_sensitivity": "LOW",
+    "vad_start_sensitivity": "HIGH",
     "vad_end_sensitivity": "HIGH",
     "vad_prefix_padding_ms": "250",
     "vad_silence_duration_ms": "750",

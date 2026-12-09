@@ -1,11 +1,11 @@
 # 📞 AI Bluetooth Phone Assistant & Switchboard
 
-![Version: 4.0](https://img.shields.io/badge/Version-4.0-brightgreen.svg)
+![Version: 4.1](https://img.shields.io/badge/Version-4.1-brightgreen.svg)
 ![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-green.svg)
 ![Linux Only](https://img.shields.io/badge/Platform-Linux-orange.svg)
 
-Author: Antonio R. | Version: 4.0 | License: GPL 3.0
+Author: Antonio R. | Version: 4.1 | License: GPL 3.0
 
 An advanced, real-time AI telephone secretary designed to handle your mobile calls via Bluetooth. Utilizing **Google Gemini 4 Live** (with Gemini 3.8 Live as a one-click option) for conversational AI and optional extra transcription (online live transcription by Google, a second transcription at the end of the call, or local **whisper.cpp**), this system acts as a fully autonomous switchboard: it answers calls, filters SPAM, takes messages in a dedicated inbox, maintains configurable context-aware memory with AI summaries for repeat callers, and provides a sleek Web GUI to manage your communications and server state.
 
@@ -577,6 +577,8 @@ You can manage the service at any time from your terminal (as well as pausing/st
   journalctl --user -u ai-switchboard.service -f -n 100 -a -o cat
   ```
   > The `-a -o cat` options matter: without them `journalctl` hides lines that contain colours/emojis. If your system keeps user services in the system journal, add yourself to the journal group once (`sudo usermod -aG systemd-journal $USER`, then log out and in); `./my_gui.sh --logs` handles that case automatically.
+
+  > `./my_gui.sh` starts the daemon again by itself, after 5 seconds, if it dies by itself (a crash or an error), also when you start the daemon with the *Start Daemon* button of the Web GUI. It does not start it again when you stop it from the Web GUI, with Ctrl+C or by stopping the service, and it gives up if it fails 5 times in a row right after starting. If the daemon crashes in native code, the Python stack of every thread is written to the log.
 * **Disable automatic startup on boot:**
   ```bash
   systemctl --user disable ai-switchboard.service
@@ -1145,7 +1147,7 @@ Changes apply from the **next call**. Change **one setting at a time**, in small
 | **Protect Initial Greeting from Early Line Interruptions** | On | On / Off | Mutes the caller's audio while the greeting is played. |
 | **Caller Mic Gain (x)** | 1.5 | 0.5 – 5.0 | The volume of the caller's voice. |
 | **Base Noise Gate (RMS)** | 55 | 0 – 100 | Sounds quieter than this are treated as silence. |
-| **VAD Start Sensitivity** | LOW | HIGH / LOW | How easily she decides that the caller started speaking. |
+| **VAD Start Sensitivity** | HIGH | HIGH / LOW | How easily she decides that the caller started speaking. |
 | **VAD Prefix Padding (ms)** | 250 | 50 – 1000 | How much speech she must hear before accepting that the caller started speaking. |
 | **VAD End Sensitivity** | HIGH | HIGH / LOW | How easily she decides that the caller stopped speaking. |
 | **VAD Silence Duration (ms)** | 750 | 200 – 2000 (steps of 50) | How long a silence must last before she decides that the caller finished. |
@@ -1160,8 +1162,8 @@ Changes apply from the **next call**. Change **one setting at a time**, in small
 | She answers too slowly | Lower *VAD Silence Duration* by 50–100 ms; keep *End Sensitivity* HIGH. |
 | She waits a long time to answer when a TV or other steady noise is on | Keep *Hybrid VAD* on. If it still waits, raise *Noise level counted as silence* to 0.45–0.5. If it cuts the end of the caller's words, lower it or raise *Silence that ends the speech*. |
 | She answers while the caller is still thinking or dictating numbers | Raise *VAD Silence Duration* to 1100–1500 ms and set *End Sensitivity* to LOW. |
-| She misses quiet callers or their first words | Raise *Caller Mic Gain* by 0.5 or lower the *Base Noise Gate* by 5; set *Start Sensitivity* to HIGH or try a lower *Prefix Padding*. |
-| She reacts to the hiss of the line or to clicks; nonsense or `[Noise Filtered]` in the transcript | Raise the *Base Noise Gate* by 5; keep *Start Sensitivity* on LOW (default) and *Prefix Padding* at its default (250) or higher; lower the gain if the voice sounds distorted. For a TV or voices behind the caller see [below](#tv-or-voices-behind-the-caller). |
+| She misses quiet callers or their first words | Raise *Caller Mic Gain* by 0.5 or lower the *Base Noise Gate* by 5; keep *Start Sensitivity* on HIGH (default) or try a lower *Prefix Padding*. |
+| She reacts to the hiss of the line or to clicks; nonsense or `[Noise Filtered]` in the transcript | Raise the *Base Noise Gate* by 5; try *Start Sensitivity* LOW (HIGH is the default) and keep *Prefix Padding* at its default (250) or higher; lower the gain if the voice sounds distorted. For a TV or voices behind the caller see [below](#tv-or-voices-behind-the-caller). |
 | She hears her own voice and repeats or interrupts herself | Turn on *Software Echo Suppression*. |
 | She asks "are you there?" while the caller speaks softly | The gate may be too high or the gain too low (or echo suppression is muting the caller); adjust them in that order. |
 | The greeting is cut when the call is answered | Keep *Protect Initial Greeting* on. |
@@ -1181,7 +1183,7 @@ Every setting is a compromise (fast vs. patient, sensitive vs. noise-proof), and
 
 **Base Noise Gate.** Anything quieter than the gate is replaced by silence before Gemini hears it. It **adapts by itself** to the noise of the line and is a bit higher while a call is on hold. It works on a very low volume scale, so it removes **the hiss of the line and very quiet noise**; a TV playing at normal volume next to the caller is usually well above it and **cannot be filtered out with this setting**. **Lower it** (steps of 5) if quiet callers are cut or words are missing at the start or end. **Raise it** if hiss, hum or distant voices reach Gemini and you see nonsense or `[Noise Filtered]` in the transcript. The gate only affects what Gemini hears: the call recording keeps the full caller audio.
 
-**VAD Start Sensitivity.** **LOW (default):** she needs clearer speech to decide that somebody started talking: fewer false triggers from clicks, coughs or noise, so she is interrupted less, but a soft-spoken caller may be noticed late. **HIGH:** quieter and shorter sounds count as speech: she reacts faster and is less likely to stay waiting when the caller gives short or hesitant answers, but noise can interrupt her.
+**VAD Start Sensitivity.** **HIGH (default):** quieter and shorter sounds count as speech: she reacts faster and is less likely to stay waiting without answering when the caller gives short or hesitant sentences, but noise can interrupt her and she may sometimes answer before the caller has finished (see *She answers while the caller is still thinking* in the table above). **LOW:** she needs clearer speech to decide that somebody started talking: fewer false triggers from clicks, coughs or noise, so she is interrupted less, but a soft-spoken caller may be noticed late and some sentences may go unanswered.
 
 **VAD Prefix Padding.** Despite its name, this is the **minimum amount of speech she must hear before accepting that the caller started talking** (it is not a recording buffer). **Lower values** (50–200 ms): very short words such as "yes", "no" or "hello" are noticed, but short noises also count. **Higher values** (500 ms or more): short noises are ignored, but a very short word may be missed.
 
@@ -1214,7 +1216,7 @@ How it decides: every time the caller **interrupts** the secretary, the switchbo
 | **Seconds to wait for speech after an interruption** | 10 | 3 – 30 | If words are heard within this time, the interruption does not count. Callers who speak at length need more time, because their words arrive when they finish. |
 | **Words that count as caller speech** | 3 | 1 – 8 | A shorter line (such as one word of noise) does not confirm an interruption. |
 
-These values are a starting point: tune them with real calls. Lower numbers warn sooner and may warn in a call with a few short interjections ("yes", "ok"); higher numbers warn later or never. With **VAD Start Sensitivity** on LOW (default) short words of the caller are heard less often, so fewer interruptions are counted; HIGH counts more, but noise interrupts her more.
+These values are a starting point: tune them with real calls. Lower numbers warn sooner and may warn in a call with a few short interjections ("yes", "ok"); higher numbers warn later or never. With **VAD Start Sensitivity** on HIGH (default) short words of the caller are heard more often, so more interruptions are counted and noise interrupts her more; LOW counts fewer.
 
 #### Strange words said by the secretary
 Sometimes the model answers an instruction of the switchboard (for example the reminder of the greeting, which ends with "if you already said it, produce no audio") with a marker such as `<no speech>` or `{pause}` instead of staying silent, and it may be heard as strange words. The switchboard already removes those markers from the transcript. It also (1) does not send that reminder when the secretary has already said the greeting again by herself after being cut by line noise, and (2) drops the audio of a turn whose whole text is a marker or an empty placeholder, as long as nothing else was still playing. What has already been played cannot be taken back, and a noise without any text cannot be detected.

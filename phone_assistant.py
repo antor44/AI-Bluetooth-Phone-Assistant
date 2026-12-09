@@ -6,7 +6,7 @@ caller numbers & wildcards, caches SPAM lookups, stores structured caller messag
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 4.0
+Version: 4.1
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -28,6 +28,7 @@ https://github.com/antor44/AI-Bluetooth-Phone-Assistant
 """
 
 import os
+import faulthandler
 import sys
 import json
 import asyncio
@@ -69,6 +70,8 @@ import dbus.mainloop.glib
 from gi.repository import GLib
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+faulthandler.enable(all_threads=True)   # A crash of native code (SIGABRT, SIGSEGV) leaves the Python stack of every thread in the log instead of nothing
 from zoneinfo import ZoneInfo
 from collections import Counter
 from google import genai
@@ -90,6 +93,54 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(line_buffering=True)
     except Exception:
         pass
+
+
+
+class ThreadMutedStream:
+    """Stands in for sys.stderr. Writes made by a thread that asked for silence (mute_stderr_in_this_thread) are dropped; writes of
+    every other thread go through. contextlib.redirect_stderr used to do this job, but it replaces sys.stderr for the WHOLE process:
+    while a text model request was waiting, the errors and warnings of every other thread were swallowed, and when two of them
+    overlapped sys.stderr could stay replaced for good."""
+
+    def __init__(self, real_stream: Any) -> None:
+        self._real = real_stream
+        self._local = threading.local()
+
+    def _muted(self) -> bool:
+        return getattr(self._local, "depth", 0) > 0
+
+    def mute(self) -> None:
+        self._local.depth = getattr(self._local, "depth", 0) + 1
+
+    def unmute(self) -> None:
+        self._local.depth = max(0, getattr(self._local, "depth", 0) - 1)
+
+    def write(self, data: str) -> int:
+        return len(data) if self._muted() else self._real.write(data)
+
+    def flush(self) -> None:
+        if not self._muted():
+            self._real.flush()
+
+    def __getattr__(self, name: str) -> Any:   # fileno, isatty, encoding... of the real stream
+        return getattr(self._real, name)
+
+
+sys.stderr = ThreadMutedStream(sys.stderr)
+
+
+@contextlib.contextmanager
+def mute_stderr_in_this_thread():
+    """Drops what the CURRENT thread writes to stderr (noise of the Google library) without touching any other thread."""
+    stream = sys.stderr
+    if isinstance(stream, ThreadMutedStream):
+        stream.mute()
+    try:
+        yield
+    finally:
+        if isinstance(stream, ThreadMutedStream):
+            stream.unmute()
+
 
 SUPPORTS_COLOR = sys.stdout.isatty()
 
@@ -247,7 +298,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY")
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "4.0"
+APP_VERSION = "4.1"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -398,6 +449,7 @@ BT_PAIR_SUCCESS_PATTERN = r"Pairing successful"
 BT_PAIR_FAILURE_PATTERN = r"Failed to pair|AuthenticationFailed|AuthenticationCanceled|AuthenticationRejected|AuthenticationTimeout|ConnectionAttemptFailed|org\.bluez\.Error\.\w+"
 BT_ANSI_PATTERN = r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x01|\x02"   # Colour codes that bluetoothctl writes even when its output is not a terminal
 BT_MAC_PATTERN = r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
+BT_OPERATION_LOCK = threading.Lock()              # Only one blocking Bluetooth operation at a time: a watchdog cycle, a link check or a command of the Web GUI
 BT_MANAGER_BUSY = threading.Event()               # Set while a Web GUI command runs: the watchdog does not touch the link meanwhile
 BT_WATCHDOG_REF: Dict[str, Any] = {"watchdog": None}   # The running BluetoothWatchdog, so a command can ask it to reconnect at once
 WHISPER_AUTO_LANGUAGE = "auto"          # Whisper.cpp detects the spoken language by itself (bilingual mode)
@@ -996,6 +1048,10 @@ def ensure_database_exists(reset_runtime_state: bool = False) -> None:
     c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v39_migrated', '1')")
     if c.rowcount == 1:
         c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='HIGH'", (DEFAULT_VAD_START_SENSITIVITY,))
+    # The default start sensitivity is HIGH again (with LOW she often left sentences unanswered): installs that hold LOW move to HIGH once. Later changes are respected
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v41_migrated', '1')")
+    if c.rowcount == 1:
+        c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='LOW'", (DEFAULT_VAD_START_SENSITIVITY,))
     # Hybrid VAD: on by default, with 800 ms of silence (the first default, 500 ms, was below the 750 ms of the server and cut sentences at pauses)
     c.execute("INSERT OR IGNORE INTO settings VALUES ('hybrid_vad_v40b_migrated', '1')")
     if c.rowcount == 1:
@@ -1173,7 +1229,7 @@ def initialize_ofono_modems(retries: int = 3) -> None:
     """Connects to the oFono D-Bus interface and powers on all available modems (phones)."""
     for attempt in range(retries):
         try:
-            bus = dbus.SystemBus()
+            bus = blocking_system_bus()
             manager = dbus.Interface(bus.get_object("org.ofono", "/"), "org.ofono.Manager")
             modems = manager.GetModems()
 
@@ -1226,7 +1282,7 @@ def restart_audio_services() -> None:
 def initialize_bluez_devices() -> None:
     """Automatically trusts connected BlueZ devices to allow seamless reconnection."""
     try:
-        bus = dbus.SystemBus()
+        bus = blocking_system_bus()
         manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         objects = manager.GetManagedObjects()
         for path, interfaces in objects.items():
@@ -1238,6 +1294,21 @@ def initialize_bluez_devices() -> None:
                     print(f"{_C_SERVER}{ICON_OK}BlueZ device automatically trusted: {path}{_R}")
     except Exception as e:
         print(f"{_C_WARN}{ICON_WARN}BlueZ trust error: {e}{_R}")
+
+
+_BLOCKING_BUS = threading.local()   # One private D-Bus connection per thread (see blocking_system_bus)
+
+
+def blocking_system_bus() -> Any:
+    """System bus connection for blocking calls (GetManagedObjects, ConnectProfile, Hangup...). Every thread gets its own private
+    connection without main loop. The shared connection of dbus.SystemBus() belongs to the GLib main loop thread: using it from
+    other threads at the same time corrupted the memory of the daemon (it aborted with "malloc_consolidate(): unaligned fastbin
+    chunk detected" right after a reconnection call of the watchdog failed). Only run_dbus_loop uses the shared connection."""
+    bus = getattr(_BLOCKING_BUS, "bus", None)
+    if bus is None or not bus.get_is_connected():
+        bus = dbus.SystemBus(private=True, mainloop=dbus.mainloop.NULL_MAIN_LOOP)
+        _BLOCKING_BUS.bus = bus
+    return bus
 
 
 def get_timestamp() -> str:
@@ -1480,7 +1551,8 @@ def generate_text_sync(client: Any, model_id: str, contents: Any, config: Any) -
         raise ModelUnavailableError(model_id)
     count_model_request(model_id)
     try:
-        return client.models.generate_content(model=model_id, contents=contents, config=config)
+        with mute_stderr_in_this_thread():   # Only this worker thread is silenced; it always runs in a worker thread
+            return client.models.generate_content(model=model_id, contents=contents, config=config)
     except Exception as error:
         record_quota_error(model_id, error)
         raise
@@ -2174,7 +2246,7 @@ class BluetoothWatchdog:
 
     def check_once(self) -> None:
         """Runs one watchdog cycle. It is blocking (D-Bus), so the caller runs it in a worker thread."""
-        bus = dbus.SystemBus()
+        bus = blocking_system_bus()
         manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         objects = manager.GetManagedObjects()
         self._ensure_adapters_powered(bus, objects)
@@ -2220,7 +2292,7 @@ def release_bluetooth_phones() -> None:
     """Disconnects the hands-free link of the paired phones. Called when the switchboard is stopped from the Web GUI, so the
     phone goes back to using its own speaker and microphone. The watchdog connects it again when the daemon starts."""
     try:
-        bus = dbus.SystemBus()
+        bus = blocking_system_bus()
         manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         for device_path, interfaces in manager.GetManagedObjects().items():
             props = interfaces.get("org.bluez.Device1")
@@ -2245,7 +2317,7 @@ def set_bluetooth_phones_blocked(blocked: bool) -> None:
     so while a call stays on the phone it cannot reconnect its hands-free link and move the call audio to the switchboard.
     The blocked devices are written to the settings, so start-up can always give them back."""
     try:
-        bus = dbus.SystemBus()
+        bus = blocking_system_bus()
         manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         marked = [path for path in get_config(BT_BLOCKED_SETTING, "").split(",") if path]
         for device_path, interfaces in manager.GetManagedObjects().items():
@@ -2364,13 +2436,21 @@ def restore_speakers_left_silenced() -> None:
 # =============================================================================
 # PHONE PAIRING AND REMOVAL FROM THE WEB GUI
 # =============================================================================
+def run_bluetooth_operation(function: Callable[..., Any], *args: Any) -> Any:
+    """Runs a blocking Bluetooth operation (in a worker thread) after the one that is running has finished. Without this, a command
+    of the Web GUI (remove a phone, reset the services...) could overlap a watchdog cycle that is reconnecting that same phone."""
+    with BT_OPERATION_LOCK:
+        return function(*args)
+
+
 def bluetooth_call_is_active() -> bool:
-    return ACTIVE_ASSISTANT is not None and (getattr(ACTIVE_ASSISTANT, "running", False) or getattr(ACTIVE_ASSISTANT, "passthrough_active", False))
+    assistant = ACTIVE_ASSISTANT   # One read: another thread may replace it meanwhile
+    return assistant is not None and (getattr(assistant, "running", False) or getattr(assistant, "passthrough_active", False))
 
 
 def bt_manager_objects() -> Tuple[Any, Dict[Any, Any]]:
     """System bus and every object BlueZ exports."""
-    bus = dbus.SystemBus()
+    bus = blocking_system_bus()
     manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
     return bus, manager.GetManagedObjects()
 
@@ -2695,15 +2775,17 @@ async def bluetooth_command_loop() -> None:
                     try:
                         print(f"{_C_SERVER}[{get_timestamp()}] {ICON_CONN}[Bluetooth] Web GUI command: {command['action']} {command.get('address', '')}{_R}")
                         bt_publish_result(command, BT_STATUS_RUNNING, command["action"])
-                        ok, code, detail = await loop.run_in_executor(None, bt_execute_command, command)
+                        ok, code, detail = await loop.run_in_executor(None, run_bluetooth_operation, bt_execute_command, command)
                         await loop.run_in_executor(None, bt_publish_devices)
                         bt_publish_result(command, BT_STATUS_OK if ok else BT_STATUS_ERROR, code, detail)
                         print(f"{_C_SERVER if ok else _C_WARN}[{get_timestamp()}] {ICON_OK if ok else ICON_WARN}[Bluetooth] Command {command['action']}: {code} {detail}{_R}")
                     finally:
-                        BT_MANAGER_BUSY.clear()
-                        watchdog = BT_WATCHDOG_REF.get("watchdog")
-                        if watchdog is not None:
-                            watchdog.reset_reconnect_state()   # The next cycle reconnects at once
+                        try:
+                            watchdog = BT_WATCHDOG_REF.get("watchdog")
+                            if watchdog is not None:   # The next cycle reconnects at once; done between operations, before the watchdog may start another
+                                await loop.run_in_executor(None, run_bluetooth_operation, watchdog.reset_reconnect_state)
+                        finally:
+                            BT_MANAGER_BUSY.clear()
         except Exception as loop_error:
             print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Bluetooth] Command loop error: {loop_error}{_R}")
         await asyncio.sleep(BT_COMMAND_POLL_SECONDS)
@@ -2728,12 +2810,12 @@ async def bluetooth_watchdog_loop() -> None:
             phone_left_alone = state == "paused" and get_config("paused_calls_to_phone", "false") == "true"
             if state == "running" and last_state != "running" and not call_active:
                 reason = BT_REASON_START if last_state is None else BT_REASON_RESUME
-                await loop.run_in_executor(None, watchdog.verify_link, reason, call_is_active)
+                await loop.run_in_executor(None, run_bluetooth_operation, watchdog.verify_link, reason, call_is_active)
                 last_state = state
                 last_error = ""
             elif state != "stopped" and not call_active and not phone_left_alone:
                 cycle_started = time.time()
-                await loop.run_in_executor(None, watchdog.check_once)
+                await loop.run_in_executor(None, run_bluetooth_operation, watchdog.check_once)
                 last_error = ""
                 cycle_seconds = time.time() - cycle_started
                 if cycle_seconds > BT_SLOW_CYCLE_SECONDS:
@@ -3851,9 +3933,7 @@ class PhoneAssistant:
                         )
                         config = build_text_config(self.model_text, schema, permissive_safety=True)
 
-                    buf = io.StringIO()
-                    with contextlib.redirect_stderr(buf):
-                        response = await asyncio.to_thread(generate_text_sync, self.client_text, self.model_text, prompt, config)
+                    response = await asyncio.to_thread(generate_text_sync, self.client_text, self.model_text, prompt, config)
 
                     text_part = extract_response_text(response, default="{}")
                     cleaned_text = clean_json_text(text_part)
@@ -4310,7 +4390,7 @@ class PhoneAssistant:
 
     def answer_call(self) -> None:
         try:
-            iface = dbus.Interface(dbus.SystemBus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
+            iface = dbus.Interface(blocking_system_bus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
             iface.Answer()
             print(f"{_C_SERVER}[{get_timestamp()}] {ICON_SERVER}[D-Bus] Call answered: {self.caller_number}{_R}")
         except Exception as e:
@@ -4318,7 +4398,7 @@ class PhoneAssistant:
 
     def hangup_call(self) -> None:
         try:
-            iface = dbus.Interface(dbus.SystemBus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
+            iface = dbus.Interface(blocking_system_bus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
             iface.Hangup()
             print(f"{_C_SERVER}[{get_timestamp()}] {ICON_SERVER}[D-Bus] Call terminated.{_R}")
         except Exception:
@@ -5261,9 +5341,7 @@ class PhoneAssistant:
             config = build_text_config(self.model_text, OUTPUT_SCHEMA, permissive_safety=True)
 
         try:
-            buf = io.StringIO()
-            with contextlib.redirect_stderr(buf):
-                response = generate_text_sync(self.client_text, self.model_text, prompt, config)
+            response = generate_text_sync(self.client_text, self.model_text, prompt, config)
 
             text_part = extract_response_text(response, default="{}")
             try:
@@ -5765,7 +5843,7 @@ class PhoneAssistant:
     def _read_call_state(self) -> str:
         """oFono state of this call ('incoming', 'active'...), or '' when the call does not exist any more."""
         try:
-            iface = dbus.Interface(dbus.SystemBus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
+            iface = dbus.Interface(blocking_system_bus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
             return str(iface.GetProperties().get("State", ""))
         except Exception:
             return ""
@@ -6425,9 +6503,7 @@ class PhoneAssistant:
         )
         prompt = template.replace("{lang}", self.current_lang).replace("{live_transcript}", self.accumulated_transcript).replace("{raw_whisper}", raw_whisper)
         try:
-            buf = io.StringIO()
-            with contextlib.redirect_stderr(buf):
-                resp = await asyncio.to_thread(generate_text_sync, self.client_text, self.model_text, prompt, build_text_config(self.model_text))
+            resp = await asyncio.to_thread(generate_text_sync, self.client_text, self.model_text, prompt, build_text_config(self.model_text))
             return extract_response_text(resp, default=self.accumulated_transcript)
         except Exception:
             return self.accumulated_transcript
@@ -6443,10 +6519,8 @@ class PhoneAssistant:
                 "Write everything in the call language and treat words in any other language as noise. If noise, write [Noise Filtered]. Output ONLY those lines, without explanations.\nLIVE TRANSCRIPT:\n{live_transcript}"
             )
             prompt = template.replace("{lang}", self.current_lang).replace("{live_transcript}", self.accumulated_transcript)
-            buf = io.StringIO()
-            with contextlib.redirect_stderr(buf):
-                resp = await asyncio.to_thread(generate_text_sync, self.client_text, model_to_use,
-                                               [types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime), prompt], build_text_config(model_to_use))
+            resp = await asyncio.to_thread(generate_text_sync, self.client_text, model_to_use,
+                                           [types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime), prompt], build_text_config(model_to_use))
             return extract_response_text(resp, default=self.accumulated_transcript)
         except Exception:
             return self.accumulated_transcript
@@ -6683,9 +6757,7 @@ class PhoneAssistant:
             else:
                 config = build_text_config(self.model_text, TRANSLATION_SCHEMA, permissive_safety=True)
             try:
-                buf = io.StringIO()
-                with contextlib.redirect_stderr(buf):
-                    response = generate_text_sync(self.client_text, self.model_text, prompt, config)
+                response = generate_text_sync(self.client_text, self.model_text, prompt, config)
                 parsed = json.loads(clean_json_text(extract_response_text(response, default="{}")))
                 returned = parsed.get("items", []) if isinstance(parsed, dict) else parsed
                 for entry in returned if isinstance(returned, list) else []:

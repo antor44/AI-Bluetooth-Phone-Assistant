@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 4.0
+Version: 4.1
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -59,7 +59,7 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "4.0"
+APP_VERSION = "4.1"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -340,6 +340,7 @@ BLOCKED_SUMMARY_PREFIX = "Blocked by rule"                          # Summary of
 UNANSWERED_CALL_MARKER = "Call ended by caller before answering."   # Transcript of a call the caller ended before it was answered
 RAM_STATE_DIR = "/dev/shm"               # Same RAM-backed directory as phone_assistant.py: the volatile heartbeats are not written to the database
 DAEMON_SCRIPT_NAME = "phone_assistant.py"
+LAUNCHER_SCRIPT_NAME = "my_gui.sh"   # Starts the daemon supervised (option --daemon-only)
 DAEMON_SERVICE_NAME = "ai-switchboard.service"
 DAEMON_START_WAIT_SECONDS = 8.0          # How long the Web GUI waits for the first heartbeat of a daemon it has just started
 UPDATE_EXIT_MARKER = "[UPDATE-EXIT-CODE]"  # Line written at the end of the system update log with the exit code
@@ -975,10 +976,10 @@ def start_daemon_process() -> Tuple[bool, str]:
             return False, "ui_daemon_start_failed"
     else:
         try:
-            proc = subprocess.Popen(
-                [sys.executable, "-u", os.path.join(BASE_DIR, DAEMON_SCRIPT_NAME)],
-                cwd=BASE_DIR, stdin=subprocess.DEVNULL, start_new_session=True
-            )
+            # Through the launcher, so the daemon is started again if it dies by itself (as in the normal start); without it, as a plain process
+            launcher = os.path.join(BASE_DIR, LAUNCHER_SCRIPT_NAME)
+            command = ["bash", launcher, "--daemon-only"] if os.path.isfile(launcher) else [sys.executable, "-u", os.path.join(BASE_DIR, DAEMON_SCRIPT_NAME)]
+            proc = subprocess.Popen(command, cwd=BASE_DIR, stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             return False, "ui_daemon_start_failed"
     deadline = time.time() + DAEMON_START_WAIT_SECONDS
@@ -1124,6 +1125,10 @@ def init_db() -> None:
     c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v39_migrated', '1')")
     if c.rowcount == 1:
         c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='HIGH'", (DEFAULT_VAD_START_SENSITIVITY,))
+    # The default start sensitivity is HIGH again (with LOW she often left sentences unanswered): installs that hold LOW move to HIGH once. Later changes are respected
+    c.execute("INSERT OR IGNORE INTO settings VALUES ('vad_start_v41_migrated', '1')")
+    if c.rowcount == 1:
+        c.execute("UPDATE settings SET value=? WHERE key='vad_start_sensitivity' AND value='LOW'", (DEFAULT_VAD_START_SENSITIVITY,))
     # Hybrid VAD: on by default, with 800 ms of silence (the first default, 500 ms, was below the 750 ms of the server and cut sentences at pauses)
     c.execute("INSERT OR IGNORE INTO settings VALUES ('hybrid_vad_v40b_migrated', '1')")
     if c.rowcount == 1:

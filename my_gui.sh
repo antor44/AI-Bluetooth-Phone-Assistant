@@ -4,7 +4,7 @@
 # daemon, and starts the Streamlit Control Panel (Optimized for Headless/LAN).
 #
 # Author: Antonio R.
-# Version: 4.0
+# Version: 4.1
 # License: GPL 3.0
 #
 # Copyright (c) 2026 Antonio R.
@@ -30,6 +30,7 @@
 #   ./my_gui.sh --lan      Always open the Web GUI to the LAN (alias: --headless).
 #   ./my_gui.sh --local    Never open the Web GUI to the LAN, even without a desktop session.
 #   ./my_gui.sh --logs     Follow the live log of the daemon.
+#   ./my_gui.sh --daemon-only   Only the daemon, supervised like in the other modes (the Start Daemon button of the Web GUI uses it).
 
 # Exit on error
 set -e
@@ -53,6 +54,13 @@ SERVICE_NAME="ai-switchboard.service"
 LOG_DIR="$SCRIPT_DIR/logs"
 LOG_FILE="$LOG_DIR/daemon.log"
 LOG_MAX_BYTES=5242880
+
+# The daemon is started again if it dies by itself (a crash, a signal, an error). A clean exit (the Stop button of the Web GUI, Ctrl+C
+# or a stop of the service) ends the loop. If it fails again and again right after starting, it is not started any more.
+DAEMON_RESTART_DELAY_SECONDS=5
+DAEMON_QUICK_FAILURE_SECONDS=30
+DAEMON_MAX_QUICK_FAILURES=5
+DAEMON_LOOP='quick=0; while true; do started=$SECONDS; python3 -u phone_assistant.py; code=$?; if [ "$code" -eq 0 ] || [ "$code" -eq 130 ] || [ "$code" -eq 143 ]; then break; fi; if [ $((SECONDS - started)) -lt '"$DAEMON_QUICK_FAILURE_SECONDS"' ]; then quick=$((quick + 1)); else quick=0; fi; if [ "$quick" -ge '"$DAEMON_MAX_QUICK_FAILURES"' ]; then echo "[Daemon] It failed too many times in a row: it is not started again."; break; fi; echo "[Daemon] It stopped by itself (exit code $code). Starting it again in '"$DAEMON_RESTART_DELAY_SECONDS"' s..."; sleep '"$DAEMON_RESTART_DELAY_SECONDS"'; done'
 
 # Live log viewer (./my_gui.sh --logs). Ctrl+C closes the viewer only; the service keeps running.
 show_logs() {
@@ -82,6 +90,7 @@ show_logs() {
 # ---------------------------------------------------------------------------
 FORCE_HEADLESS=0
 FORCE_LOCAL=0
+DAEMON_ONLY=0
 for arg in "$@"; do
     if [ "$arg" == "--headless" ] || [ "$arg" == "--lan" ]; then
         FORCE_HEADLESS=1
@@ -91,6 +100,8 @@ for arg in "$@"; do
         echo "[INFO] Manual argument detected: Web GUI will only listen on this device (no LAN exposure)."
     elif [ "$arg" == "--logs" ]; then
         show_logs
+    elif [ "$arg" == "--daemon-only" ]; then
+        DAEMON_ONLY=1
     fi
 done
 
@@ -169,6 +180,19 @@ fi
 # forces after every script run: on slow ARM boards (e.g. Orange Pi Zero 3) it added several seconds to each page load.
 STREAMLIT_COMMON_OPTS="--runner.postScriptGC=false"
 
+# Only the daemon (started by the Start Daemon button of the Web GUI): it runs supervised, in the foreground of this script, and its
+# output goes to the log file and to the output of the Web GUI. The script ends when the daemon stops cleanly.
+if [ "$DAEMON_ONLY" = "1" ]; then
+    echo "[INFO] Starting only the AI Phone Assistant daemon (supervised)..."
+    export GEMINI_API_KEY="$GEMINI_API_KEY"
+    mkdir -p "$LOG_DIR"
+    if [ -f "$LOG_FILE" ] && [ "$(stat -c %s "$LOG_FILE")" -gt "$LOG_MAX_BYTES" ]; then
+        mv -f "$LOG_FILE" "$LOG_FILE.1"
+    fi
+    bash -c "$DAEMON_LOOP" 2>&1 | tee -a "$LOG_FILE" || true
+    exit 0
+fi
+
 # Search for the first available terminal from the preferred list
 SELECTED_TERMINAL=""
 for term in "${PREFERRED_TERMINALS[@]}"; do
@@ -179,7 +203,7 @@ for term in "${PREFERRED_TERMINALS[@]}"; do
 done
 
 # Command to execute inside the chosen terminal
-DAEMON_CMD="export GEMINI_API_KEY=\"$GEMINI_API_KEY\"; export XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"; export DBUS_SESSION_BUS_ADDRESS=\"$DBUS_SESSION_BUS_ADDRESS\"; cd \"$SCRIPT_DIR\"; $ACTIVATION_CMD; python3 phone_assistant.py; echo \"\"; echo \"[Process Stopped] Press Enter to exit...\"; read"
+DAEMON_CMD="export GEMINI_API_KEY=\"$GEMINI_API_KEY\"; export XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"; export DBUS_SESSION_BUS_ADDRESS=\"$DBUS_SESSION_BUS_ADDRESS\"; cd \"$SCRIPT_DIR\"; $ACTIVATION_CMD; $DAEMON_LOOP; echo \"\"; echo \"[Process Stopped] Press Enter to exit...\"; read"
 
 # Launch the daemon
 if [ -n "$SELECTED_TERMINAL" ] && [ -n "$DISPLAY" ] && [ "$FORCE_HEADLESS" = "0" ]; then
@@ -188,13 +212,13 @@ if [ -n "$SELECTED_TERMINAL" ] && [ -n "$DISPLAY" ] && [ "$FORCE_HEADLESS" = "0"
 
     case "$SELECTED_TERMINAL" in
         "xfce4-terminal")
-            xfce4-terminal --title="AI Phone Assistant Daemon v4.0" --command="bash -c '$DAEMON_CMD'" &
+            xfce4-terminal --title="AI Phone Assistant Daemon v4.1" --command="bash -c '$DAEMON_CMD'" &
             ;;
         "gnome-terminal")
-            gnome-terminal --title="AI Phone Assistant Daemon v4.0" -- bash -c "$DAEMON_CMD" &
+            gnome-terminal --title="AI Phone Assistant Daemon v4.1" -- bash -c "$DAEMON_CMD" &
             ;;
         "mate-terminal")
-            mate-terminal --title="AI Phone Assistant Daemon v4.0" --command="bash -c '$DAEMON_CMD'" &
+            mate-terminal --title="AI Phone Assistant Daemon v4.1" --command="bash -c '$DAEMON_CMD'" &
             ;;
         *)
             "$SELECTED_TERMINAL" -e bash -c "$DAEMON_CMD" &
@@ -214,14 +238,14 @@ else
         mv -f "$LOG_FILE" "$LOG_FILE.1"
     fi
     # Unbuffered output, mirrored to the terminal and to the log file (view it live with: ./my_gui.sh --logs)
-    python3 -u phone_assistant.py > >(tee -a "$LOG_FILE") 2>&1 &
+    bash -c "$DAEMON_LOOP" > >(tee -a "$LOG_FILE") 2>&1 &
     DAEMON_PID=$!
 
-    trap "echo '[INFO] Stopping background daemon...'; kill $DAEMON_PID 2>/dev/null" EXIT
+    trap "echo '[INFO] Stopping background daemon...'; pkill -TERM -P $DAEMON_PID 2>/dev/null; kill $DAEMON_PID 2>/dev/null" EXIT
 fi
 
 # Launch the Streamlit application in the current terminal
-echo "[INFO] Starting AI Switchboard Web Interface v4.0..."
+echo "[INFO] Starting AI Switchboard Web Interface v4.1..."
 
 if [ "$FORCE_LOCAL" = "1" ]; then
     # Local-only mode: the Web GUI never listens on the network, even without a desktop session.
