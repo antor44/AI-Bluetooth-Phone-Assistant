@@ -42,6 +42,10 @@
   "hybrid_vad_silence_label": "Silencio que termina la frase (ms):",
   "hybrid_vad_silence_help": "No puede ser menor que la Duración de silencio del VAD de arriba. Por defecto son 100 ms más, y cada vez que cambias aquella, esta pasa a ser 100 ms más.",
   "hybrid_vad_ratio_label": "Ruido que cuenta como silencio (fracción del nivel de la voz):",
+  "playback_start_title": "Inicio del audio de la secretaria",
+  "playback_prewarm_label": "Abrir el enlace de voz Bluetooth mientras la IA conecta",
+  "playback_first_lead_label": "Silencio antes del primer audio de una llamada (ms):",
+  "playback_first_lead_help": "Si las primeras palabras de la secretaria no llegan al llamante, súbelo. El enlace recién abierto se traga el principio del audio; el silencio suena mientras la IA conecta, así que apenas retrasa el saludo.",
 
   "identity_title": "👤 Identidad del Asistente",
   "assistant_name_label": "Nombre de tu asistente virtual:",
@@ -96,7 +100,7 @@
   "ui_text_model_notes": {
     "gemini-3.5-flash-lite": "Recomendado. Rápido, entiende audio (puede corregir la transcripción al final de la llamada) y tiene plan de pago para uso privado.",
     "gemma-4-26b-a4b-it": "Muchas más peticiones gratis al día, pero no puede escuchar la grabación (sin corrección al final de la llamada), sigue con menos rigor el formato de respuesta pedido y existe solo en el plan gratuito.",
-    "gemini-4-hydrogen": "Más potente y unas 5 veces más caro. Sus límites en el plan gratuito son muy ajustados: mira los valores de referencia más abajo."
+    "gemini-helium": "Sustituye a Hydrogen al mismo precio, con el nivel de razonamiento minimal para respuestas más rápidas y menor gasto. Sus límites en el plan gratuito son muy ajustados: mira los valores de referencia más abajo."
   },
   "ui_model_free_only_warning": "Este modelo existe solo en el plan gratuito de la API de Gemini: no hay plan de pago que elegir, así que siempre se aplican las condiciones del plan gratuito (ver Privacidad más abajo).",
   "ui_role_live": "Voz de las llamadas",
@@ -344,6 +348,7 @@
   "ui_bt_status_disconnected": "🔴 Desconectado ({device}) - reconectando automáticamente",
   "ui_bt_status_no_device": "⚪ No hay ningún móvil emparejado",
   "ui_bt_status_unknown": "⚪ Desconocido (daemon apagado o aún sin comprobar)",
+  "ui_bt_watchdog_failing": "El daemon está en marcha, pero las últimas {count} comprobaciones del Bluetooth han fallado: el servicio del sistema (normalmente oFono) no contesta. Si no se recupera solo, usa «Solo reiniciar Bluetooth, oFono y los servicios de audio» en «Emparejar o eliminar móviles».",
   "ui_bt_status_profile_not_ready": "🟠 Conectado, perfil de llamadas no listo ({device})",
   "ui_bt_battery": "🔋 Batería del móvil: {percent}%",
   "ui_bt_battery_unknown": "🔋 Batería del móvil: no informada",
@@ -446,6 +451,13 @@
   "ui_managed_contacts": "Contactos y reglas con comodín:",
   "ui_btn_update_contact": "💾 Actualizar",
   "ui_btn_delete_contact": "🗑️ Borrar",
+  "ui_btn_clear_contact_filter": "✖ Mostrar todo",
+  "ui_contact_filter_label_calls": "Ver solo las llamadas de estas categorías o números:",
+  "ui_contact_filter_placeholder_calls": "Todas las llamadas (elige categorías o números para filtrar)",
+  "ui_contact_filter_empty_calls": "No hay llamadas que coincidan con las categorías o números seleccionados.",
+  "ui_contact_filter_label_messages": "Ver solo los recados de estas categorías o números:",
+  "ui_contact_filter_placeholder_messages": "Todos los recados (elige categorías o números para filtrar)",
+  "ui_contact_filter_empty_messages": "No hay recados que coincidan con las categorías o números seleccionados.",
   "ui_no_contacts": "No hay contactos ni comodines configurados todavía.",
   "ui_tag_label": "🏷️ Clasificación:",
 
@@ -456,6 +468,9 @@
   "ui_cat_duplicate": "Ya existe una categoría llamada '{name}'.",
   "ui_cat_name": "Nombre de la Categoría:",
   "ui_cat_keywords": "Palabras clave (separadas por coma):",
+  "ui_cat_numbers": "Números y comodines de esta categoría:",
+  "ui_cat_numbers_help": "Al guardar, los contactos elegidos reciben el nombre de esta categoría como etiqueta (conservando su icono). A los que quites se les borra la etiqueta solo si era exactamente esta.",
+  "ui_cat_numbers_kept": "{count} número(s) quitado(s) siguen en esta categoría: su etiqueta tiene otro texto o coinciden por las palabras clave. Edita su etiqueta en Contactos.",
   "ui_cat_days": "Días de memoria:",
   "ui_cat_wait": "Segundos de espera dinámica:",
   "ui_cat_prompt": "Instrucciones de la categoría:",
