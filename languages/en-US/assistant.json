@@ -184,7 +184,8 @@
       "waiting for", "been waiting", "was waiting",
       "the appointment you were expecting", "the call you were expecting",
       "cannot wait", "can't wait", "cant wait",
-      "bank transfer", "wire transfer", "money transfer"
+      "bank transfer", "wire transfer", "money transfer",
+      "a moment ago"
     ],
     "cancel_goodbye_phrases": [
       "would you like to add anything",

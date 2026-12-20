@@ -42,6 +42,10 @@
   "hybrid_vad_silence_label": "Silence that ends the speech (ms):",
   "hybrid_vad_silence_help": "It cannot be lower than the VAD Silence Duration above. By default it is 100 ms more, and every time you change that one, this one becomes 100 ms more.",
   "hybrid_vad_ratio_label": "Noise level counted as silence (fraction of the voice level):",
+  "playback_start_title": "Start of the secretary's audio",
+  "playback_prewarm_label": "Open the Bluetooth voice link while the AI connects",
+  "playback_first_lead_label": "Silence before the first audio of a call (ms):",
+  "playback_first_lead_help": "If the first words of the secretary do not reach the caller, raise it. The link that has just been opened swallows the beginning of the audio; the silence is played while the AI connects, so it hardly delays the greeting.",
 
   "identity_title": "👤 Assistant Identity",
   "assistant_name_label": "Virtual assistant name:",
@@ -96,7 +100,7 @@
   "ui_text_model_notes": {
     "gemini-3.5-flash-lite": "Recommended. Fast, understands audio (it can correct the transcript at the end of the call) and has a paid plan for private use.",
     "gemma-4-26b-a4b-it": "Many more free requests per day, but it cannot listen to the recording (no end-of-call correction), follows the requested answer format less strictly and exists only on the free plan.",
-    "gemini-4-hydrogen": "More powerful and about 5 times more expensive. Its free-plan limits are very tight: see the reference values below."
+    "gemini-helium": "Replaces Hydrogen at the same price, using the minimal thinking level for faster responses and lower cost. Its free-plan limits are very tight: see the reference values below."
   },
   "ui_model_free_only_warning": "This model exists only on the free plan of the Gemini API: there is no paid plan to choose, so the terms of the free plan always apply (see Privacy below).",
   "ui_role_live": "Voice of the calls",
@@ -344,6 +348,7 @@
   "ui_bt_status_disconnected": "🔴 Disconnected ({device}) - reconnecting automatically",
   "ui_bt_status_no_device": "⚪ No paired phone found",
   "ui_bt_status_unknown": "⚪ Unknown (daemon offline or not checked yet)",
+  "ui_bt_watchdog_failing": "The daemon is running, but the last {count} Bluetooth checks failed: the system service (usually oFono) does not answer. If it does not recover by itself, use *Only restart Bluetooth, oFono and audio services* in *Pair or remove phones*.",
   "ui_bt_status_profile_not_ready": "🟠 Connected, call profile not ready ({device})",
   "ui_bt_battery": "🔋 Phone battery: {percent}%",
   "ui_bt_battery_unknown": "🔋 Phone battery: not reported",
@@ -446,6 +451,13 @@
   "ui_managed_contacts": "Managed contacts & wildcard rules:",
   "ui_btn_update_contact": "💾 Update",
   "ui_btn_delete_contact": "🗑️ Delete",
+  "ui_btn_clear_contact_filter": "✖ Show everything",
+  "ui_contact_filter_label_calls": "Show only the calls of these categories or numbers:",
+  "ui_contact_filter_placeholder_calls": "All calls (choose categories or numbers to filter)",
+  "ui_contact_filter_empty_calls": "No calls match the selected categories or numbers.",
+  "ui_contact_filter_label_messages": "Show only the messages of these categories or numbers:",
+  "ui_contact_filter_placeholder_messages": "All messages (choose categories or numbers to filter)",
+  "ui_contact_filter_empty_messages": "No messages match the selected categories or numbers.",
   "ui_no_contacts": "No contacts or wildcard rules configured yet.",
   "ui_tag_label": "🏷️ Classification:",
 
@@ -456,6 +468,9 @@
   "ui_cat_duplicate": "A category named '{name}' already exists.",
   "ui_cat_name": "Category Name:",
   "ui_cat_keywords": "Keywords (comma-separated):",
+  "ui_cat_numbers": "Numbers and wildcards of this category:",
+  "ui_cat_numbers_help": "When you save, the chosen contacts get the name of this category as their tag (keeping their icon). A removed one loses its tag only if it was exactly this one.",
+  "ui_cat_numbers_kept": "{count} removed number(s) keep this category: their tag has other text or they match through the keywords. Edit their tag in Contacts.",
   "ui_cat_days": "Memory days:",
   "ui_cat_wait": "Dynamic wait seconds:",
   "ui_cat_prompt": "Category instructions:",
