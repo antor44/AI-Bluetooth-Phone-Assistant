@@ -6,7 +6,7 @@ caller numbers & wildcards, caches SPAM lookups, stores structured caller messag
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 4.1
+Version: 4.2
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -298,7 +298,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY")
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "4.1"
+APP_VERSION = "4.2"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -323,6 +323,8 @@ DEFAULT_HYBRID_VAD_MIN_SPEECH_MS = int(DEFAULTS["settings"]["hybrid_vad_min_spee
 DEFAULT_HYBRID_VAD_ENVELOPE_HALF_LIFE_S = float(DEFAULTS["settings"]["hybrid_vad_envelope_half_life_s"])   # Time in which the remembered speech level halves
 MIC_BYTES_PER_MS = 16000 * 2 // 1000        # Microphone audio sent to Gemini Live: 16 kHz, 16-bit, mono
 DEFAULT_PLAYBACK_LEAD_SILENCE_MS = int(DEFAULTS["settings"]["playback_lead_silence_ms"])  # Default silence (ms) written before the first model audio so the Bluetooth link does not swallow the first word
+DEFAULT_PLAYBACK_FIRST_LEAD_SILENCE_MS = int(DEFAULTS["settings"]["playback_first_lead_silence_ms"])   # Silence (ms) before the first audio of a call: the Bluetooth voice link that has just been opened needs longer than a restart of the player
+DEFAULT_PLAYBACK_PREWARM = DEFAULTS["settings"]["playback_prewarm"] == "true"                          # Start the player (with that silence) as soon as the conversation connects, not when the first sentence arrives
 ASSISTANT_TURN_GAP_SECONDS = 4.0         # Output chunks closer than this belong to the same assistant turn (farewell detection)
 HOLD_ACCEPT_WINDOW_SECONDS = 25.0        # An assistant "I'll wait" phrase only starts a hold if the caller asked to wait this recently
 HOLD_RESUME_EXCHANGES = 2                # Caller turns dismissed during a hold but answered by the assistant that end the hold
@@ -449,6 +451,9 @@ BT_PAIR_SUCCESS_PATTERN = r"Pairing successful"
 BT_PAIR_FAILURE_PATTERN = r"Failed to pair|AuthenticationFailed|AuthenticationCanceled|AuthenticationRejected|AuthenticationTimeout|ConnectionAttemptFailed|org\.bluez\.Error\.\w+"
 BT_ANSI_PATTERN = r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x01|\x02"   # Colour codes that bluetoothctl writes even when its output is not a terminal
 BT_MAC_PATTERN = r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
+BT_FAILURES_KEY = "bt_watchdog_failures"          # Runtime setting: watchdog cycles that failed in a row (the Web GUI warns when there are several)
+BT_ERROR_REMINDER_CYCLES = 10                     # While the watchdog keeps failing with the same error, the log repeats it every this many cycles
+DBUS_OBJECT_GONE_ERRORS = ("org.freedesktop.DBus.Error.UnknownObject", "org.ofono.Error.NotFound")
 BT_OPERATION_LOCK = threading.Lock()              # Only one blocking Bluetooth operation at a time: a watchdog cycle, a link check or a command of the Web GUI
 BT_MANAGER_BUSY = threading.Event()               # Set while a Web GUI command runs: the watchdog does not touch the link meanwhile
 BT_WATCHDOG_REF: Dict[str, Any] = {"watchdog": None}   # The running BluetoothWatchdog, so a command can ask it to reconnect at once
@@ -718,12 +723,14 @@ def interleave_to_stereo(left_pcm: bytes, right_pcm: bytes) -> bytes:
     """Interleaves two mono 16-bit PCM tracks into one stereo track (left, right)."""
     frames = min(len(left_pcm), len(right_pcm)) // 2
     left = array.array("h")
-    left.frombytes(left_pcm[:frames * 2])
-    right = array.array("h")
-    right.frombytes(right_pcm[:frames * 2])
-    stereo = array.array("h", bytes(frames * 4))
+    left.frombytes(memoryview(left_pcm)[:frames * 2])
+    stereo = array.array("h", [0]) * (frames * 2)
     stereo[0::2] = left
+    del left
+    right = array.array("h")
+    right.frombytes(memoryview(right_pcm)[:frames * 2])
     stereo[1::2] = right
+    del right
     if sys.byteorder == "big":
         stereo.byteswap()
     return stereo.tobytes()
@@ -1230,7 +1237,7 @@ def initialize_ofono_modems(retries: int = 3) -> None:
     for attempt in range(retries):
         try:
             bus = blocking_system_bus()
-            manager = dbus.Interface(bus.get_object("org.ofono", "/"), "org.ofono.Manager")
+            manager = dbus.Interface(blocking_proxy(bus, "org.ofono", "/"), "org.ofono.Manager")
             modems = manager.GetModems()
 
             if not modems:
@@ -1242,12 +1249,12 @@ def initialize_ofono_modems(retries: int = 3) -> None:
 
             all_ready = True
             for path, props in modems:
-                modem = dbus.Interface(bus.get_object("org.ofono", path), "org.ofono.Modem")
+                modem = dbus.Interface(blocking_proxy(bus, "org.ofono", path), "org.ofono.Modem")
                 try:
                     if not props.get("Powered", False):
-                        modem.SetProperty("Powered", dbus.Boolean(True))
+                        modem.SetProperty("Powered", dbus.Boolean(True, variant_level=1))
                     if not props.get("Online", False):
-                        modem.SetProperty("Online", dbus.Boolean(True))
+                        modem.SetProperty("Online", dbus.Boolean(True, variant_level=1))
                     print(f"{_C_SERVER}{ICON_OK}oFono modem ready: {path}{_R}")
                 except Exception as e:
                     all_ready = False
@@ -1283,14 +1290,14 @@ def initialize_bluez_devices() -> None:
     """Automatically trusts connected BlueZ devices to allow seamless reconnection."""
     try:
         bus = blocking_system_bus()
-        manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+        manager = dbus.Interface(blocking_proxy(bus, "org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         objects = manager.GetManagedObjects()
         for path, interfaces in objects.items():
             if "org.bluez.Device1" in interfaces:
                 props = interfaces["org.bluez.Device1"]
                 if props.get("Paired", False) and not props.get("Trusted", False):
-                    dev_props = dbus.Interface(bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
-                    dev_props.Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+                    dev_props = dbus.Interface(blocking_proxy(bus, "org.bluez", path), "org.freedesktop.DBus.Properties")
+                    dev_props.Set("org.bluez.Device1", "Trusted", dbus.Boolean(True, variant_level=1))
                     print(f"{_C_SERVER}{ICON_OK}BlueZ device automatically trusted: {path}{_R}")
     except Exception as e:
         print(f"{_C_WARN}{ICON_WARN}BlueZ trust error: {e}{_R}")
@@ -1309,6 +1316,27 @@ def blocking_system_bus() -> Any:
         bus = dbus.SystemBus(private=True, mainloop=dbus.mainloop.NULL_MAIN_LOOP)
         _BLOCKING_BUS.bus = bus
     return bus
+
+
+def reset_blocking_bus() -> None:
+    """Closes the connection of this thread, so the next call opens a new one. Used after an operation fails: a connection that was left
+    in the middle of a call that timed out must not be able to make the next ones fail."""
+    bus = getattr(_BLOCKING_BUS, "bus", None)
+    _BLOCKING_BUS.bus = None
+    if bus is not None:
+        try:
+            bus.close()
+        except Exception:
+            pass
+
+
+def blocking_proxy(bus: Any, bus_name: str, object_path: str) -> Any:
+    """Proxy of a D-Bus object WITHOUT introspection. With introspection (dbus-python's default) every proxy sends an asynchronous Introspect
+    call, and on a connection without main loop its reply is only read if a method of that proxy is called. The proxies of a watchdog
+    cycle that were not needed (the modem that was already on, the device that was already connected) piled up their replies: the memory of
+    the daemon grew about 4 MB per hour and every call got slower. Without introspection nothing of that is sent, so the arguments of type
+    variant must be passed already typed: dbus.Boolean(value, variant_level=1)."""
+    return bus.get_object(bus_name, object_path, introspect=False)
 
 
 def get_timestamp() -> str:
@@ -1559,15 +1587,24 @@ def generate_text_sync(client: Any, model_id: str, contents: Any, config: Any) -
 
 
 def migrate_text_model_choice(conn: sqlite3.Connection) -> None:
-    """A saved text model that is no longer in defaults.json is replaced by the default. The old name is kept (key
-    text_model_migrated_from) so the Web GUI can tell the user once."""
-    options = [str(option.get("id", "")) for option in MODEL_CATALOG.get("text", {}).get("options", [])]
+    """A saved text model that is no longer in defaults.json is replaced by the entry that lists it in 'replaces'
+    (or by the default text model otherwise). The old name is kept (key text_model_migrated_from) so the Web GUI
+    can tell the user once. gui.py keeps a copy: keep them in sync."""
+    entries = MODEL_CATALOG.get("text", {}).get("options", [])
+    options = [str(option.get("id", "")) for option in entries]
     new_default = default_text_model()
     if not options or not new_default:
         return
+    replacements: Dict[str, str] = {}
+    for option in entries:
+        option_id = str(option.get("id", ""))
+        for old_id in option.get("replaces", []) or []:
+            if old_id and option_id:
+                replacements[str(old_id)] = option_id
     for key, value in conn.execute("SELECT key, value FROM settings WHERE key = 'text_model' OR key LIKE '%\\_text\\_model' ESCAPE '\\'").fetchall():
         if value not in options:
-            conn.execute("UPDATE settings SET value=? WHERE key=?", (new_default, key))
+            target = replacements.get(value, new_default)
+            conn.execute("UPDATE settings SET value=? WHERE key=?", (target, key))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('text_model_migrated_from', ?)", (value,))
 
 
@@ -2115,7 +2152,7 @@ class BluetoothWatchdog:
         if not modem_path:
             return BATTERY_UNKNOWN
         try:
-            handsfree = dbus.Interface(bus.get_object("org.ofono", modem_path), OFONO_HANDSFREE_INTERFACE)
+            handsfree = dbus.Interface(blocking_proxy(bus, "org.ofono", modem_path), OFONO_HANDSFREE_INTERFACE)
             properties = handsfree.GetProperties()
         except Exception:
             return BATTERY_UNKNOWN
@@ -2139,29 +2176,28 @@ class BluetoothWatchdog:
             adapter = interfaces.get("org.bluez.Adapter1")
             if adapter is not None and not adapter.get("Powered", False):
                 try:
-                    props_iface = dbus.Interface(bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
-                    props_iface.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
+                    props_iface = dbus.Interface(blocking_proxy(bus, "org.bluez", path), "org.freedesktop.DBus.Properties")
+                    props_iface.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True, variant_level=1))
                     print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Bluetooth] Adapter {path} was powered off. Powered on again.{_R}")
                 except Exception as e:
                     print(f"{_C_ERR}[{get_timestamp()}] {ICON_ERR}[Bluetooth] Could not power on adapter {path}: {e}{_R}")
 
     def _ofono_modem_tokens(self, bus: Any) -> Dict[str, str]:
-        """Returns {device token: oFono modem path} of the oFono modems, powering on and putting online any that are not."""
+        """Returns {device token: oFono modem path} of the oFono modems, powering on and putting online any that are not.
+        Errors from GetModems() propagate so the watchdog counts the failure, resets the D-Bus connection, and avoids
+        treating a hung oFono service as a missing modem."""
         tokens: Dict[str, str] = {}
-        try:
-            manager = dbus.Interface(bus.get_object("org.ofono", "/"), "org.ofono.Manager")
-            modems = manager.GetModems()
-        except Exception:
-            return tokens
+        manager = dbus.Interface(blocking_proxy(bus, "org.ofono", "/"), "org.ofono.Manager")
+        modems = manager.GetModems()
         for modem_path, modem_props in modems:
             tokens[self._mac_token(str(modem_path))] = str(modem_path)
             try:
-                modem = dbus.Interface(bus.get_object("org.ofono", modem_path), "org.ofono.Modem")
+                modem = dbus.Interface(blocking_proxy(bus, "org.ofono", modem_path), "org.ofono.Modem")
                 if not modem_props.get("Powered", False):
-                    modem.SetProperty("Powered", dbus.Boolean(True))
+                    modem.SetProperty("Powered", dbus.Boolean(True, variant_level=1))
                     print(f"{_C_SERVER}[{get_timestamp()}] {ICON_OK}[Bluetooth] oFono modem powered on: {modem_path}{_R}")
                 if not modem_props.get("Online", False):
-                    modem.SetProperty("Online", dbus.Boolean(True))
+                    modem.SetProperty("Online", dbus.Boolean(True, variant_level=1))
                     print(f"{_C_SERVER}[{get_timestamp()}] {ICON_OK}[Bluetooth] oFono modem set online: {modem_path}{_R}")
             except Exception:
                 pass
@@ -2172,7 +2208,7 @@ class BluetoothWatchdog:
         now = time.time()
         print(f"{_C_WARN}[{get_timestamp()}] {ICON_CONN}[Bluetooth] Trying to reconnect {device_name}...{_R}")
         try:
-            device = dbus.Interface(bus.get_object("org.bluez", device_path), "org.bluez.Device1")
+            device = dbus.Interface(blocking_proxy(bus, "org.bluez", device_path), "org.bluez.Device1")
             try:
                 device.ConnectProfile(BT_HFP_AG_UUID, timeout=BT_CONNECT_TIMEOUT_SECONDS)
             except dbus.exceptions.DBusException as e:
@@ -2210,8 +2246,8 @@ class BluetoothWatchdog:
 
         if not props.get("Trusted", False):
             try:
-                props_iface = dbus.Interface(bus.get_object("org.bluez", device_path), "org.freedesktop.DBus.Properties")
-                props_iface.Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+                props_iface = dbus.Interface(blocking_proxy(bus, "org.bluez", device_path), "org.freedesktop.DBus.Properties")
+                props_iface.Set("org.bluez.Device1", "Trusted", dbus.Boolean(True, variant_level=1))
             except Exception:
                 pass
 
@@ -2247,7 +2283,7 @@ class BluetoothWatchdog:
     def check_once(self) -> None:
         """Runs one watchdog cycle. It is blocking (D-Bus), so the caller runs it in a worker thread."""
         bus = blocking_system_bus()
-        manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+        manager = dbus.Interface(blocking_proxy(bus, "org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         objects = manager.GetManagedObjects()
         self._ensure_adapters_powered(bus, objects)
 
@@ -2293,13 +2329,13 @@ def release_bluetooth_phones() -> None:
     phone goes back to using its own speaker and microphone. The watchdog connects it again when the daemon starts."""
     try:
         bus = blocking_system_bus()
-        manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+        manager = dbus.Interface(blocking_proxy(bus, "org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         for device_path, interfaces in manager.GetManagedObjects().items():
             props = interfaces.get("org.bluez.Device1")
             if props is None or not BluetoothWatchdog._is_paired_phone(props) or not props.get("Connected", False):
                 continue
             device_name = str(props.get("Alias") or props.get("Name") or device_path)
-            device = dbus.Interface(bus.get_object("org.bluez", str(device_path)), "org.bluez.Device1")
+            device = dbus.Interface(blocking_proxy(bus, "org.bluez", str(device_path)), "org.bluez.Device1")
             try:
                 device.DisconnectProfile(BT_HFP_AG_UUID, timeout=BT_RELEASE_TIMEOUT_SECONDS)
             except dbus.exceptions.DBusException:
@@ -2318,7 +2354,7 @@ def set_bluetooth_phones_blocked(blocked: bool) -> None:
     The blocked devices are written to the settings, so start-up can always give them back."""
     try:
         bus = blocking_system_bus()
-        manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+        manager = dbus.Interface(blocking_proxy(bus, "org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
         marked = [path for path in get_config(BT_BLOCKED_SETTING, "").split(",") if path]
         for device_path, interfaces in manager.GetManagedObjects().items():
             props = interfaces.get("org.bluez.Device1")
@@ -2330,8 +2366,8 @@ def set_bluetooth_phones_blocked(blocked: bool) -> None:
                 set_runtime_setting(BT_BLOCKED_SETTING, ",".join(marked))   # Written BEFORE blocking: never block without a record
             elif not blocked and device_path not in marked:
                 continue
-            props_iface = dbus.Interface(bus.get_object("org.bluez", device_path), "org.freedesktop.DBus.Properties")
-            props_iface.Set("org.bluez.Device1", "Blocked", dbus.Boolean(blocked))
+            props_iface = dbus.Interface(blocking_proxy(bus, "org.bluez", device_path), "org.freedesktop.DBus.Properties")
+            props_iface.Set("org.bluez.Device1", "Blocked", dbus.Boolean(blocked, variant_level=1))
             if not blocked:
                 marked.remove(device_path)
                 set_runtime_setting(BT_BLOCKED_SETTING, ",".join(marked))
@@ -2440,7 +2476,11 @@ def run_bluetooth_operation(function: Callable[..., Any], *args: Any) -> Any:
     """Runs a blocking Bluetooth operation (in a worker thread) after the one that is running has finished. Without this, a command
     of the Web GUI (remove a phone, reset the services...) could overlap a watchdog cycle that is reconnecting that same phone."""
     with BT_OPERATION_LOCK:
-        return function(*args)
+        try:
+            return function(*args)
+        except Exception:
+            reset_blocking_bus()
+            raise
 
 
 def bluetooth_call_is_active() -> bool:
@@ -2451,7 +2491,7 @@ def bluetooth_call_is_active() -> bool:
 def bt_manager_objects() -> Tuple[Any, Dict[Any, Any]]:
     """System bus and every object BlueZ exports."""
     bus = blocking_system_bus()
-    manager = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+    manager = dbus.Interface(blocking_proxy(bus, "org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
     return bus, manager.GetManagedObjects()
 
 
@@ -2528,8 +2568,8 @@ def bt_scan() -> None:
     adapter_path = bt_find_adapter(objects)
     if not adapter_path:
         raise RuntimeError("no_adapter")
-    adapter_object = bus.get_object("org.bluez", adapter_path)
-    dbus.Interface(adapter_object, "org.freedesktop.DBus.Properties").Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
+    adapter_object = blocking_proxy(bus, "org.bluez", adapter_path)
+    dbus.Interface(adapter_object, "org.freedesktop.DBus.Properties").Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True, variant_level=1))
     adapter = dbus.Interface(adapter_object, "org.bluez.Adapter1")
     try:
         adapter.StartDiscovery()
@@ -2655,11 +2695,11 @@ def bt_remove(address: str) -> Tuple[bool, str, str]:
     if not device_path or not adapter_path:
         return False, "remove_unknown_device", ""
     try:
-        dbus.Interface(bus.get_object("org.bluez", device_path), "org.bluez.Device1").Disconnect(timeout=BT_RELEASE_TIMEOUT_SECONDS)
+        dbus.Interface(blocking_proxy(bus, "org.bluez", device_path), "org.bluez.Device1").Disconnect(timeout=BT_RELEASE_TIMEOUT_SECONDS)
     except dbus.exceptions.DBusException:
         pass   # It was not connected
     try:
-        dbus.Interface(bus.get_object("org.bluez", adapter_path), "org.bluez.Adapter1").RemoveDevice(dbus.ObjectPath(device_path))
+        dbus.Interface(blocking_proxy(bus, "org.bluez", adapter_path), "org.bluez.Adapter1").RemoveDevice(dbus.ObjectPath(device_path))
     except dbus.exceptions.DBusException as remove_error:
         return False, "remove_failed", str(remove_error)
     return True, "remove_ok", ""
@@ -2800,6 +2840,7 @@ async def bluetooth_watchdog_loop() -> None:
     loop = asyncio.get_running_loop()
     last_error = ""
     last_state: Optional[str] = None
+    failed_cycles = 0
 
     call_is_active = bluetooth_call_is_active
 
@@ -2824,10 +2865,16 @@ async def bluetooth_watchdog_loop() -> None:
                 last_state = state
             # The heartbeat stops by itself if a D-Bus call blocks the cycle above; the Web GUI then shows the state as unknown.
             write_bluetooth_heartbeat()
+            if failed_cycles:
+                print(f"{_C_SERVER}[{get_timestamp()}] {ICON_OK}[Bluetooth] The watchdog works again after {failed_cycles} failed checks.{_R}")
+                failed_cycles = 0
+                set_runtime_setting(BT_FAILURES_KEY, "0")
         except Exception as e:
-            if str(e) != last_error:
+            failed_cycles += 1
+            set_runtime_setting(BT_FAILURES_KEY, str(failed_cycles))
+            if str(e) != last_error or failed_cycles % BT_ERROR_REMINDER_CYCLES == 0:
                 last_error = str(e)
-                print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Bluetooth] Watchdog error: {e}{_R}")
+                print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Bluetooth] Watchdog error ({failed_cycles} checks failed in a row): {e}{_R}")
         await asyncio.sleep(BT_WATCHDOG_INTERVAL_SECONDS)
 
 
@@ -2992,19 +3039,34 @@ def apply_gain(data_pcm: bytes, gain: float) -> bytes:
 
 
 def upsample_16k_to_24k(data_16k: bytes) -> bytes:
+    """Upsamples 16 kHz mono 16-bit PCM to 24 kHz using constant memory (audioop in C, array fallback for Python 3.13+)."""
     num_samples = len(data_16k) // 2
     if num_samples < 2:
         return b""
-    samples = struct.unpack(f"<{num_samples}h", data_16k)
-    target_len = int(num_samples * 1.5)
-    upsampled = []
-    for j in range(target_len):
-        src_idx = j / 1.5
-        low_idx = int(src_idx)
-        high_idx = min(low_idx + 1, num_samples - 1)
-        weight = src_idx - low_idx
-        upsampled.append(int((1.0 - weight) * samples[low_idx] + weight * samples[high_idx]))
-    return struct.pack(f"<{len(upsampled)}h", *upsampled)
+    data_16k = data_16k[: num_samples * 2]
+    if audioop is not None:
+        try:
+            return audioop.ratecv(data_16k, 2, 1, 16000, 24000, None)[0]
+        except Exception:
+            pass
+    src = array.array("h")
+    src.frombytes(data_16k)
+    if sys.byteorder == "big":
+        src.byteswap()
+    out = array.array("h")
+    for j in range(int(num_samples * 1.5)):
+        k, r = divmod(j, 3)  # 3 output samples for every 2 input samples
+        i = 2 * k
+        if r == 0:
+            val = src[i]
+        elif r == 1:
+            val = (src[i] + 2 * src[min(i + 1, num_samples - 1)]) / 3
+        else:
+            val = (2 * src[min(i + 1, num_samples - 1)] + src[min(i + 2, num_samples - 1)]) / 3
+        out.append(int(val))
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
 
 
 def clean_whisper_output(stdout_str: str) -> str:
@@ -3607,6 +3669,11 @@ class PhoneAssistant:
             self.playback_lead_silence_ms = max(0, int(get_config("playback_lead_silence_ms", str(DEFAULT_PLAYBACK_LEAD_SILENCE_MS))))
         except ValueError:
             self.playback_lead_silence_ms = DEFAULT_PLAYBACK_LEAD_SILENCE_MS
+        try:
+            self.playback_first_lead_silence_ms = max(0, int(get_config("playback_first_lead_silence_ms", str(DEFAULT_PLAYBACK_FIRST_LEAD_SILENCE_MS))))
+        except ValueError:
+            self.playback_first_lead_silence_ms = DEFAULT_PLAYBACK_FIRST_LEAD_SILENCE_MS
+        self.playback_prewarm = get_config("playback_prewarm", "true" if DEFAULT_PLAYBACK_PREWARM else "false") == "true"
 
         self.final_transcription_mode = get_config("final_transcription_mode", "disabled")
 
@@ -4390,19 +4457,23 @@ class PhoneAssistant:
 
     def answer_call(self) -> None:
         try:
-            iface = dbus.Interface(blocking_system_bus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
+            iface = dbus.Interface(blocking_proxy(blocking_system_bus(), "org.ofono", self.dbus_path), "org.ofono.VoiceCall")
             iface.Answer()
             print(f"{_C_SERVER}[{get_timestamp()}] {ICON_SERVER}[D-Bus] Call answered: {self.caller_number}{_R}")
         except Exception as e:
+            reset_blocking_bus()
             print(f"{_C_ERR}[{get_timestamp()}] {ICON_ERR}[D-Bus] Answer failed: {e}{_R}")
 
     def hangup_call(self) -> None:
         try:
-            iface = dbus.Interface(blocking_system_bus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
+            iface = dbus.Interface(blocking_proxy(blocking_system_bus(), "org.ofono", self.dbus_path), "org.ofono.VoiceCall")
             iface.Hangup()
             print(f"{_C_SERVER}[{get_timestamp()}] {ICON_SERVER}[D-Bus] Call terminated.{_R}")
+        except dbus.exceptions.DBusException as dbus_error:
+            if dbus_error.get_dbus_name() not in DBUS_OBJECT_GONE_ERRORS:
+                reset_blocking_bus()
         except Exception:
-            pass
+            reset_blocking_bus()
 
     def _notify_mic_loss(self, reason: str) -> None:
         """The caller's audio stream stopped. This is not necessarily the user taking the call on the handset: the Bluetooth
@@ -4456,7 +4527,7 @@ class PhoneAssistant:
                         continue
 
                     try:
-                        data = await asyncio.wait_for(proc.stdout.read(512), timeout=1.0)
+                        data = await asyncio.wait_for(proc.stdout.read(512), timeout=2.0)
                     except asyncio.TimeoutError:
                         break
 
@@ -4734,16 +4805,18 @@ class PhoneAssistant:
                     await asyncio.sleep(0.6)
             data = json.loads(clean_json_text(extract_response_text(response, default="{}")))
             answer = str(data.get("answer", "")).lower()
-            self.dbg.log("semantic_vote", kind=kind, answer=answer, reason=data.get("reason"), ms=int((time.time() - started) * 1000), context=context)
-            print(f"{_C_MUTED}[{get_timestamp()}] [Semantic] {kind}: {answer} ({data.get('reason', '')}){_R}", flush=True)
+            elapsed_ms = int((time.time() - started) * 1000)
+            self.dbg.log("semantic_vote", kind=kind, model=self.model_text, answer=answer, reason=data.get("reason"), ms=elapsed_ms, context=context)
+            print(f"{_C_MUTED}[{get_timestamp()}] [Semantic] {kind}: {answer} ({self.model_text}, {elapsed_ms} ms, {data.get('reason', '')}){_R}", flush=True)
             return True if answer == "yes" else (False if answer == "no" else None)
         except ModelUnavailableError:
-            self.dbg.log("semantic_vote_skipped", kind=kind, reason="the text model is blocked by its quota")
-            print(f"{_C_MUTED}[{get_timestamp()}] [Semantic] {kind}: skipped (the text model reached its quota){_R}", flush=True)
+            self.dbg.log("semantic_vote_skipped", kind=kind, model=self.model_text, reason="the text model is blocked by its quota")
+            print(f"{_C_MUTED}[{get_timestamp()}] [Semantic] {kind}: skipped ({self.model_text}, quota blocked){_R}", flush=True)
             return None
         except Exception as e:
-            self.dbg.log("semantic_vote_error", kind=kind, error=repr(e), ms=int((time.time() - started) * 1000))
-            print(f"{_C_MUTED}[{get_timestamp()}] [Semantic] {kind}: no answer ({describe_model_error(e)}){_R}", flush=True)
+            elapsed_ms = int((time.time() - started) * 1000)
+            self.dbg.log("semantic_vote_error", kind=kind, model=self.model_text, error=repr(e), ms=elapsed_ms)
+            print(f"{_C_MUTED}[{get_timestamp()}] [Semantic] {kind}: no answer ({self.model_text}, {elapsed_ms} ms, {describe_model_error(e)}){_R}", flush=True)
             return None
 
     async def _semantic_resolve_blocked_hold(self) -> None:
@@ -5012,14 +5085,17 @@ class PhoneAssistant:
         self._playback_proc = proc
         self._pb_spawns += 1
         self.dbg.log("playback_proc_started", pid=proc.pid, target=self.pw_playback_target, spawns=self._pb_spawns)
-        if self.playback_lead_silence_ms > 0:
-            lead_bytes = int(PLAYBACK_BYTES_PER_SECOND * self.playback_lead_silence_ms / 1000)
+        # The first player of the call opens the Bluetooth voice link (it may have been closed since the last call, or the audio of the
+        # previous call stayed on the phone): that start swallows more audio than the restart of a player on a link that is already open
+        lead_silence_ms = max(self.playback_lead_silence_ms, self.playback_first_lead_silence_ms) if self._pb_spawns == 1 else self.playback_lead_silence_ms
+        if lead_silence_ms > 0:
+            lead_bytes = int(PLAYBACK_BYTES_PER_SECOND * lead_silence_ms / 1000)
             lead_bytes -= lead_bytes % PLAYBACK_FRAME_BYTES
             try:
                 proc.stdin.write(b"\x00" * lead_bytes)
                 proc.stdin.flush()
                 self.playback_end_time = time.time() + lead_bytes / PLAYBACK_BYTES_PER_SECOND
-                self.dbg.log("playback_lead_silence", ms=self.playback_lead_silence_ms, bytes=lead_bytes, spawns=self._pb_spawns)
+                self.dbg.log("playback_lead_silence", ms=lead_silence_ms, bytes=lead_bytes, spawns=self._pb_spawns)
             except Exception as e:
                 self._pb_last_error = repr(e)
         return proc
@@ -5039,6 +5115,15 @@ class PhoneAssistant:
         proc = None
 
         try:
+            if self.playback_prewarm:
+                # The player is started now, with its silence, while the first sentence is still being generated: the voice link
+                # opens during that time and the first words are not lost
+                try:
+                    proc = self._start_playback_process(cmd, env, None)
+                    self.dbg.log("playback_prewarm", spawns=self._pb_spawns)
+                except Exception as prewarm_error:
+                    self._pb_last_error = repr(prewarm_error)
+                    proc = None
             while self.running or not self.audio_out_queue.empty():
                 if not getattr(self, "mic_node_active", True):
                     try:
@@ -5340,6 +5425,7 @@ class PhoneAssistant:
             prompt = f"{instruction}\nTRANSCRIPT:\n{complete_transcript}"
             config = build_text_config(self.model_text, OUTPUT_SCHEMA, permissive_safety=True)
 
+        started = time.monotonic()
         try:
             response = generate_text_sync(self.client_text, self.model_text, prompt, config)
 
@@ -5352,14 +5438,17 @@ class PhoneAssistant:
             if analysis is None:
                 raise ValueError(f"the reply has none of the fields of the analysis. Start of the reply: {text_part[:ANALYSIS_REPLY_LOG_CHARS]!r}")
             self.last_call_json = analysis
+            elapsed_s = time.monotonic() - started
+            print(f"{_C_MUTED}[{get_timestamp()}] [Post-Processing] Call analysis done ({self.model_text}, {elapsed_s:.1f}s){_R}")
             if not analysis["summary"]:
                 self.analysis_failed = True
                 self.analysis_format_error = True
                 print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] The call analysis of {self.model_text} came without a summary. Start of the reply: {text_part[:ANALYSIS_REPLY_LOG_CHARS]!r}{_R}")
         except Exception as analysis_error:
+            elapsed_s = time.monotonic() - started
             self.analysis_failed = True
             self.analysis_format_error = isinstance(analysis_error, ValueError)
-            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] The call analysis could not be made ({self.model_text}): {describe_model_error(analysis_error)}{_R}")
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] The call analysis could not be made ({self.model_text}, {elapsed_s:.1f}s): {describe_model_error(analysis_error)}{_R}")
             self.last_call_json = empty_call_analysis()
 
     def _matches_any_phrase(self, text: str, phrases: list, fuzzy: bool = False) -> bool:
@@ -5843,9 +5932,14 @@ class PhoneAssistant:
     def _read_call_state(self) -> str:
         """oFono state of this call ('incoming', 'active'...), or '' when the call does not exist any more."""
         try:
-            iface = dbus.Interface(blocking_system_bus().get_object("org.ofono", self.dbus_path), "org.ofono.VoiceCall")
+            iface = dbus.Interface(blocking_proxy(blocking_system_bus(), "org.ofono", self.dbus_path), "org.ofono.VoiceCall")
             return str(iface.GetProperties().get("State", ""))
+        except dbus.exceptions.DBusException as dbus_error:
+            if dbus_error.get_dbus_name() not in DBUS_OBJECT_GONE_ERRORS:
+                reset_blocking_bus()
+            return ""
         except Exception:
+            reset_blocking_bus()
             return ""
 
     async def run_phone_passthrough(self, reason: str, contact_match: Optional[Dict[str, Any]] = None, spam_task: Optional["asyncio.Task[bool]"] = None) -> None:
@@ -6546,6 +6640,10 @@ class PhoneAssistant:
 
         caller_pcm_raw = b"".join(self.caller_recording_buffer) if self.caller_recording_buffer else b""
         asst_pcm_raw = bytes(self.recording_buffer_wav)
+        
+        self.caller_recording_buffer = []
+        self.recording_buffer_wav = bytearray()
+        self.user_turn_audio.clear()
 
         client_pcm_snapshot = caller_pcm_raw
         if self._total_mic_silence_injected > 0:

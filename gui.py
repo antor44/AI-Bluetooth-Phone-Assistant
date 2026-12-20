@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 4.1
+Version: 4.2
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -59,7 +59,7 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "4.1"
+APP_VERSION = "4.2"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -111,6 +111,8 @@ BT_SIGNAL_UNKNOWN = ""
 BT_ICON_PHONE = "📱"
 BT_ICON_OTHER = "🔹"
 BT_REFRESH_SECONDS = 2
+BT_FAILURES_KEY = "bt_watchdog_failures"       # Written by the daemon: Bluetooth checks that failed in a row
+BT_FAILURES_WARN_COUNT = 3                      # Failed checks in a row from which the panel warns
 BT_STATE_STALE_SECONDS = 60.0            # The daemon watchdog heartbeat older than this means the Bluetooth state is unknown
 BATTERY_UNKNOWN = -1                     # Value published by the daemon when the phone does not report its battery
 DEFAULTS_FILE = os.path.join(BASE_DIR, "defaults.json")   # Initial values of the settings and names of the Google models: shared with phone_assistant.py, so whichever starts first creates the same database
@@ -302,15 +304,24 @@ def describe_model_error(error: BaseException) -> str:
 
 
 def migrate_text_model_choice(conn: sqlite3.Connection) -> None:
-    """A saved text model that is no longer in defaults.json is replaced by the default. The old name is kept (key
-    text_model_migrated_from) so the Web GUI can tell the user once."""
-    options = [str(option.get("id", "")) for option in MODEL_CATALOG.get("text", {}).get("options", [])]
+    """A saved text model that is no longer in defaults.json is replaced by the entry that lists it in 'replaces'
+    (or by the default text model otherwise). The old name is kept (key text_model_migrated_from) so the Web GUI
+    can tell the user once. phone_assistant.py keeps a copy: keep them in sync."""
+    entries = MODEL_CATALOG.get("text", {}).get("options", [])
+    options = [str(option.get("id", "")) for option in entries]
     new_default = default_text_model()
     if not options or not new_default:
         return
+    replacements: Dict[str, str] = {}
+    for option in entries:
+        option_id = str(option.get("id", ""))
+        for old_id in option.get("replaces", []) or []:
+            if old_id and option_id:
+                replacements[str(old_id)] = option_id
     for key, value in conn.execute("SELECT key, value FROM settings WHERE key = 'text_model' OR key LIKE '%\\_text\\_model' ESCAPE '\\'").fetchall():
         if value not in options:
-            conn.execute("UPDATE settings SET value=? WHERE key=?", (new_default, key))
+            target = replacements.get(value, new_default)
+            conn.execute("UPDATE settings SET value=? WHERE key=?", (target, key))
             conn.execute("INSERT OR REPLACE INTO settings VALUES ('text_model_migrated_from', ?)", (value,))
 
 
@@ -555,6 +566,236 @@ def format_passthrough_tag(passthrough_label: str, secondary_tag: str = "") -> s
     if clean_secondary.startswith(passthrough_label):
         return clean_secondary
     return f"{passthrough_label} · {clean_secondary}"
+
+
+FILTER_SECTION_CALLS = "calls"
+FILTER_SECTION_MESSAGES = "messages"
+FILTER_SECTIONS = (FILTER_SECTION_CALLS, FILTER_SECTION_MESSAGES)
+CONTACT_FILTER_KEY_PREFIX = "contact_filter_"         # Session state prefix per section: contact_filter_calls / contact_filter_messages
+FILTER_TOKEN_CATEGORY = "cat:"                        # Token of a category: cat:<name in lower case>
+FILTER_TOKEN_RULE = "rule:"                           # Token of a contact or wildcard rule: rule:<number or wildcard as saved>
+FILTER_SELECT_KEY_PREFIX = "contact_filter_select_"   # Widget key prefix per section (mirrors the section state key)
+FILTER_SETTING_KEYS: Dict[str, str] = {               # SQLite settings key where each section's filter list is persisted
+    FILTER_SECTION_CALLS: "contact_filter_calls",
+    FILTER_SECTION_MESSAGES: "contact_filter_messages",
+}
+FILTER_PAGE_KEYS: Dict[str, str] = {                  # Session state pagination key for each section
+    FILTER_SECTION_CALLS: "calls_page",
+    FILTER_SECTION_MESSAGES: "messages_page",
+}
+FILTER_TEXT_KEYS: Dict[str, Dict[str, str]] = {       # gui.json keys and fallback texts for each section's filter UI
+    FILTER_SECTION_CALLS: {
+        "label": "ui_contact_filter_label_calls",
+        "label_fallback": "Show only the calls of these categories or numbers:",
+        "placeholder": "ui_contact_filter_placeholder_calls",
+        "placeholder_fallback": "All calls (choose categories or numbers to filter)",
+        "empty": "ui_contact_filter_empty_calls",
+        "empty_fallback": "No calls match the selected categories or numbers.",
+    },
+    FILTER_SECTION_MESSAGES: {
+        "label": "ui_contact_filter_label_messages",
+        "label_fallback": "Show only the messages of these categories or numbers:",
+        "placeholder": "ui_contact_filter_placeholder_messages",
+        "placeholder_fallback": "All messages (choose categories or numbers to filter)",
+        "empty": "ui_contact_filter_empty_messages",
+        "empty_fallback": "No messages match the selected categories or numbers.",
+    },
+}
+CATEGORY_ICON = "📁"
+CONTACT_ICON = "📞"
+
+
+def load_memory_rules() -> List[Dict[str, Any]]:
+    """Categories (rules by category) saved in the settings, in their order of priority."""
+    try:
+        rules = json.loads(get_config("memory_rules", "[]"))
+    except ValueError:
+        return []
+    return rules if isinstance(rules, list) else []
+
+
+def category_index_of_tag(tag: str, rules: List[Dict[str, Any]]) -> int:
+    """Index of the first category whose name or keywords appear in the tag (the same test of the daemon), -1 when none does."""
+    tag_low = str(tag or "").lower()
+    if not tag_low:
+        return -1
+    for index, rule in enumerate(rules):
+        name = str(rule.get("category", "")).strip().lower()
+        keywords = [str(keyword).strip().lower() for keyword in rule.get("keywords", []) if str(keyword).strip()]
+        if name and (name in tag_low or any(keyword in tag_low for keyword in keywords)):
+            return index
+    return -1
+
+
+def contact_filter_catalog() -> Tuple[Dict[str, str], Dict[str, List[str]]]:
+    """What can be chosen to filter the call log and the messages: (label of each token, numbers of each token).
+    A number belongs to the rule that handles it (exact number first, then the most specific wildcard, as in the daemon) and a rule
+    belongs to the first category that fits its tag."""
+    numbering = get_home_numbering()
+    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+    try:
+        rules = load_contact_rules(conn, numbering)
+        contact_rows = conn.execute("SELECT number, tag, note FROM contacts ORDER BY number").fetchall()
+        numbers = [row[0] for row in conn.execute("SELECT number FROM calls UNION SELECT number FROM messages") if row[0]]
+    finally:
+        conn.close()
+    numbers_by_pattern: Dict[str, List[str]] = {}
+    for number in numbers:
+        _, _, candidates = normalize_phone_candidates(number, numbering)
+        rule = find_contact_rule(candidates, rules)
+        if rule:
+            numbers_by_pattern.setdefault(rule["pattern_raw"], []).append(number)
+    categories = load_memory_rules()
+    labels: Dict[str, str] = {}
+    numbers_by_token: Dict[str, List[str]] = {}
+    for rule in categories:
+        name = str(rule.get("category", "")).strip()
+        if name:
+            token = FILTER_TOKEN_CATEGORY + name.lower()
+            labels[token] = f"{CATEGORY_ICON} {name}"
+            numbers_by_token[token] = []
+    for pattern, tag, note in contact_rows:
+        token = FILTER_TOKEN_RULE + pattern
+        labels[token] = f"{CONTACT_ICON} {pattern}" + (f" — {note}" if note else "")
+        numbers_by_token[token] = list(numbers_by_pattern.get(pattern, []))
+        category_index = category_index_of_tag(tag, categories)
+        if category_index >= 0:
+            category_name = str(categories[category_index].get("category", "")).strip().lower()
+            numbers_by_token.setdefault(FILTER_TOKEN_CATEGORY + category_name, []).extend(numbers_by_pattern.get(pattern, []))
+    return labels, numbers_by_token
+
+
+def contact_filter_state_key(section: str) -> str:
+    """Session state key holding the selected filter tokens for one section."""
+    return f"{CONTACT_FILTER_KEY_PREFIX}{section}"
+
+
+def _load_contact_filter(section: str) -> List[str]:
+    """Reads the persisted filter tokens of one section from SQLite."""
+    raw = get_config(FILTER_SETTING_KEYS[section], "[]")
+    try:
+        data = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [str(token) for token in data if isinstance(token, str) and token]
+
+
+def _get_contact_filter(section: str) -> List[str]:
+    """Returns the current filter tokens of one section, loading them from SQLite once per session."""
+    state_key = contact_filter_state_key(section)
+    if state_key not in st.session_state:
+        st.session_state[state_key] = _load_contact_filter(section)
+    return list(st.session_state[state_key])
+
+
+def _set_contact_filter(section: str, tokens: List[str], reset_page: bool = True) -> None:
+    """Saves the filter of one section in session state and SQLite without touching the other section."""
+    clean_tokens = list(dict.fromkeys(tokens))
+    st.session_state[contact_filter_state_key(section)] = clean_tokens
+    st.session_state[FILTER_SELECT_KEY_PREFIX + section] = list(clean_tokens)
+    set_config(FILTER_SETTING_KEYS[section], json.dumps(clean_tokens, ensure_ascii=False))
+    if reset_page:
+        st.session_state[FILTER_PAGE_KEYS[section]] = 1
+
+
+def active_contact_filter(section: str) -> Tuple[str, str, List[str]]:
+    """(unused label, SQL condition, parameters) of one section's filter; empty when nothing is chosen.
+    Tokens that no longer exist are dropped from both session state and SQLite."""
+    chosen = _get_contact_filter(section)
+    if not chosen:
+        return "", "", []
+    _, numbers_by_token = contact_filter_catalog()
+    valid = [token for token in chosen if token in numbers_by_token]
+    if valid != chosen:
+        _set_contact_filter(section, valid, reset_page=False)
+    if not valid:
+        return "", "", []
+    numbers = sorted({number for token in valid for number in numbers_by_token[token]})
+    return ", ".join(valid), " AND number IN (SELECT value FROM json_each(?))", [json.dumps(numbers)]
+
+
+def render_contact_filter(section: str) -> None:
+    """Independent selector of categories and numbers for one section (call log or messages), persisted in SQLite,
+    with a button that clears only this section's filter."""
+    labels, _ = contact_filter_catalog()
+    if not labels:
+        return
+    widget_key = FILTER_SELECT_KEY_PREFIX + section
+    chosen = _get_contact_filter(section)
+    valid = [token for token in chosen if token in labels]
+    if valid != chosen:
+        _set_contact_filter(section, valid, reset_page=False)
+    st.session_state[widget_key] = list(valid)
+
+    def _on_selection_change() -> None:
+        _set_contact_filter(section, st.session_state[widget_key])
+
+    text_keys = FILTER_TEXT_KEYS[section]
+    selector_col, clear_col = st.columns([3.2, 1.2])
+    selector_col.multiselect(
+        trans.get(text_keys["label"], text_keys["label_fallback"]),
+        list(labels),
+        key=widget_key,
+        format_func=lambda token: labels[token],
+        on_change=_on_selection_change,
+        placeholder=trans.get(text_keys["placeholder"], text_keys["placeholder_fallback"]),
+    )
+    if valid:
+        clear_col.markdown("&nbsp;", unsafe_allow_html=True)
+        clear_col.button(
+            trans.get("ui_btn_clear_contact_filter", "✖ Show everything"),
+            key=f"btn_clear_contact_filter_{section}",
+            on_click=_set_contact_filter,
+            args=(section, []),
+            use_container_width=True,
+        )
+
+
+def apply_category_number_changes(changes: List[Tuple[int, str, List[str], List[str]]], rules: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """Gives the numbers and wildcards chosen in each category the tag of that category, and takes it from those that were removed.
+    changes: (position, saved name, members before, members chosen). The link between a contact and a category is its tag, so:
+    a chosen contact gets the name of the category as tag (keeping its icon); a removed one loses the tag only when the tag was exactly the
+    name of the category, any other text, or a match through keywords, is not touched. Returns (contacts changed, removed ones that stay)."""
+    icons = get_contact_tag_icons()
+    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+    changed = 0
+    kept = 0
+    try:
+        tags = {pattern: tag or "" for pattern, tag in conn.execute("SELECT number, tag FROM contacts")}
+        # First what is removed from every category, then what is added: a number that moves from one category to another keeps the new one
+        for _, old_name, members, chosen in changes:
+            for pattern in members:
+                if pattern in chosen or pattern not in tags:
+                    continue
+                icon, text = split_contact_tag(tags[pattern], icons)
+                if text.strip().lower() == old_name.strip().lower():
+                    conn.execute("UPDATE contacts SET tag='' WHERE number=?", (pattern,))
+                    tags[pattern] = ""
+                    changed += 1
+                else:
+                    kept += 1
+        for position, old_name, members, chosen in changes:
+            new_name = str(rules[position].get("category", "")).strip() if position < len(rules) else old_name
+            if not new_name:
+                continue
+            for pattern in chosen:
+                if pattern not in tags:
+                    continue
+                icon, text = split_contact_tag(tags[pattern], icons)
+                already_there = pattern in members
+                if already_there and text.strip().lower() != old_name.strip().lower():
+                    continue   # It belongs by keywords or by a longer tag: not touched
+                if already_there and new_name.lower() == old_name.strip().lower():
+                    continue
+                new_tag = f"{icon} {new_name}" if icon else new_name
+                if new_tag != tags[pattern]:
+                    conn.execute("UPDATE contacts SET tag=? WHERE number=?", (new_tag, pattern))
+                    tags[pattern] = new_tag
+                    changed += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return changed, kept
 
 
 def is_passthrough_tag(tag_value: str, passthrough_label: str) -> bool:
@@ -1651,6 +1892,9 @@ def render_bluetooth_panel() -> None:
         else:
             bt_badge = trans.get("ui_bt_status_disconnected", "🔴 Disconnected ({device}) - reconnecting automatically").format(device=bt_device)
         st.markdown(f"**{trans.get('ui_bt_status_label', 'Status:')}** {bt_badge}")
+        failed_checks = _counter(BT_FAILURES_KEY)
+        if failed_checks >= BT_FAILURES_WARN_COUNT and heartbeat_age <= DAEMON_HEARTBEAT_STALE_SECONDS:
+            st.warning(trans.get("ui_bt_watchdog_failing", "The daemon is running, but the last {count} Bluetooth checks failed: the system service (usually oFono) does not answer. If it does not recover by itself, use *Only restart Bluetooth, oFono and audio services* in *Pair or remove phones*.").format(count=failed_checks))
         try:
             battery_percent = int(float(get_config("bt_battery", str(BATTERY_UNKNOWN))))
         except ValueError:
@@ -2744,13 +2988,16 @@ with col1:
             key="toggle_filtered_msg"
         )
 
+        render_contact_filter(FILTER_SECTION_CALLS)
+        _, filter_condition, filter_params = active_contact_filter(FILTER_SECTION_CALLS)
+
         conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
-        total_calls = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
+        total_calls = conn.execute(f"SELECT COUNT(*) FROM calls WHERE 1=1{filter_condition}", filter_params).fetchone()[0]
         calls_page = clamp_page("calls_page", total_calls, CALLS_PAGE_SIZE)
         calls = conn.execute(
             "SELECT id, number, date, spam_score, transcript, audio_path, client_audio_path, tag, client_name, company, summary, transcript_translated "
-            "FROM calls ORDER BY id DESC LIMIT ? OFFSET ?",
-            (CALLS_PAGE_SIZE, calls_page * CALLS_PAGE_SIZE)
+            f"FROM calls WHERE 1=1{filter_condition} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*filter_params, CALLS_PAGE_SIZE, calls_page * CALLS_PAGE_SIZE)
         ).fetchall()
         conn.close()
 
@@ -3058,7 +3305,8 @@ with col1:
                             st.rerun()
             render_pager("calls_page", total_calls, CALLS_PAGE_SIZE, "calls")
         else:
-            st.info(trans.get("ui_no_calls", "No calls recorded yet."))
+            calls_text_keys = FILTER_TEXT_KEYS[FILTER_SECTION_CALLS]
+            st.info(trans.get(calls_text_keys["empty"], calls_text_keys["empty_fallback"]) if _get_contact_filter(FILTER_SECTION_CALLS) else trans.get("ui_no_calls", "No calls recorded yet."))
 
     render_column_sections(COLUMN_FIRST)
 
@@ -3068,10 +3316,12 @@ with col1:
 with col2:
     @register_section("messages")
     def _render_section_messages():
+        _, filter_condition, filter_params = active_contact_filter(FILTER_SECTION_MESSAGES)
         conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
         messages_rows = conn.execute(
             "SELECT id, call_id, number, date, time, caller_name, message_text, is_read, message_original "
-            "FROM messages ORDER BY id DESC"
+            f"FROM messages WHERE 1=1{filter_condition} ORDER BY id DESC",
+            filter_params
         ).fetchall()
         conn.close()
 
@@ -3080,6 +3330,7 @@ with col2:
         st.subheader(f"{trans.get('messages_inbox_title', '📬 Caller Messages')}{badge_str}")
 
         with st.container(border=True):
+            render_contact_filter(FILTER_SECTION_MESSAGES)
             show_unread_only = db_checkbox(
                 trans.get("ui_messages_unread_only", "Show unread only"),
                 "show_unread_only",
@@ -3089,7 +3340,7 @@ with col2:
 
             if unread_count > 0 and st.button(trans.get("ui_btn_mark_all_read", "✓ Mark all as read"), key="msg_mark_all_read", use_container_width=True):
                 conn_m = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
-                conn_m.execute("UPDATE messages SET is_read=1 WHERE is_read=0")
+                conn_m.execute(f"UPDATE messages SET is_read=1 WHERE is_read=0{filter_condition}", filter_params)   # Only the shown messages when a messages filter is active
                 conn_m.commit()
                 conn_m.close()
                 st.rerun()
@@ -3127,7 +3378,8 @@ with col2:
                                 st.rerun()
                 render_pager("messages_page", len(filtered_msgs), MESSAGES_PAGE_SIZE, "messages")
             else:
-                st.caption(trans.get("ui_no_messages", "No saved caller messages yet."))
+                msgs_text_keys = FILTER_TEXT_KEYS[FILTER_SECTION_MESSAGES]
+                st.caption(trans.get(msgs_text_keys["empty"], msgs_text_keys["empty_fallback"]) if _get_contact_filter(FILTER_SECTION_MESSAGES) else trans.get("ui_no_messages", "No saved caller messages yet."))
 
     @register_section("contacts")
     def _render_section_contacts():
@@ -3763,7 +4015,7 @@ with col3:
             st.session_state[new_category_input_key] = ""
             st.session_state[category_feedback_key] = ("created", typed_name)
 
-        category_widget_prefixes = ("cat", "kw", "days", "calls", "chars", "wait", "prompt", "greeting", "greeting_mode")
+        category_widget_prefixes = ("cat", "kw", "days", "calls", "chars", "wait", "prompt", "greeting", "greeting_mode", "catnums", "catnums_sync")
 
         def purge_category_widget_state() -> None:
             """Forgets what the category fields hold, so that after the list changes (a category moved or deleted) every field is
@@ -3819,6 +4071,13 @@ with col3:
         if len(rules) > 1:
             st.caption(trans.get("ui_cat_order_help", ""))
 
+        saved_rules_snapshot = [dict(saved_rule) for saved_rule in rules]
+        conn_cat = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+        category_contact_rows = conn_cat.execute("SELECT number, tag, note FROM contacts ORDER BY number").fetchall()
+        conn_cat.close()
+        category_number_labels = {pattern: f"{CONTACT_ICON} {pattern}" + (f" — {note}" if note else "") for pattern, _, note in category_contact_rows}
+        category_number_changes: List[Tuple[int, str, List[str], List[str]]] = []
+
         for idx, rule in enumerate(rules):
             widget_suffix = f"{idx}_{current_lang}"
             rule_category = rule.get("category", "Unknown")
@@ -3839,6 +4098,18 @@ with col3:
                 st.caption(trans.get("ui_cat_prompt_help", ""))
                 greeting_val = st.text_area(trans.get("ui_cat_greeting", "Greeting for this category (empty = the general greeting):"), value=str(rule.get("greeting", "") or ""), height=100, key=f"greeting_{widget_suffix}")
                 greeting_mode_val = contact_greeting_mode_widget(f"greeting_mode_{widget_suffix}", str(rule.get("greeting_mode", "") or ""), "ui_cat_greeting_mode", "ui_cat_greeting_mode_help")
+
+                members = [pattern for pattern, tag, _ in category_contact_rows if category_index_of_tag(tag, saved_rules_snapshot) == idx]
+                numbers_key = f"catnums_{widget_suffix}"
+                numbers_sync_key = f"catnums_sync_{widget_suffix}"
+                if st.session_state.get(numbers_sync_key) != tuple(members) or numbers_key not in st.session_state:
+                    st.session_state[numbers_key] = list(members)   # Follows the contacts when they change somewhere else
+                    st.session_state[numbers_sync_key] = tuple(members)
+                st.session_state[numbers_key] = [pattern for pattern in st.session_state[numbers_key] if pattern in category_number_labels]
+                chosen_numbers = st.multiselect(trans.get("ui_cat_numbers", "Numbers and wildcards of this category:"), list(category_number_labels), key=numbers_key,
+                                                format_func=lambda pattern: category_number_labels[pattern],
+                                                help=trans.get("ui_cat_numbers_help", "When you save, the chosen contacts get the name of this category as their tag (keeping their icon)."))
+                category_number_changes.append((idx, str(rule_category), list(members), list(chosen_numbers)))
 
                 rules[idx] = {
                     "category": new_cat_title,
@@ -3868,7 +4139,12 @@ with col3:
 
         if st.button(trans.get("save_memory_btn", "💾 Save Category Config")):
             set_config("memory_rules", json.dumps(rules, ensure_ascii=False))
+            contacts_changed, numbers_kept = apply_category_number_changes(category_number_changes, rules)
+            if contacts_changed:
+                recalculate_call_labels(assistant_labels, in_progress_label)
             st.success(trans.get("ui_toast_saved", "Saved successfully"))
+            if numbers_kept:
+                st.info(trans.get("ui_cat_numbers_kept", "{count} removed number(s) keep this category: their tag has other text or they match through the keywords. Edit their tag in Contacts.").format(count=numbers_kept))
 
     @register_section("priority_keywords")
     def _render_section_priority_keywords():
@@ -4153,6 +4429,13 @@ with col3:
                 with hv2:
                     db_slider(trans.get("hybrid_vad_ratio_label", "Noise level counted as silence (fraction of the voice level):"), "hybrid_vad_level_ratio", "slider_hybrid_vad_ratio",
                               DEFAULTS["settings"]["hybrid_vad_level_ratio"], float, min_value=0.1, max_value=0.8, step=0.05)
+
+            st.markdown("**" + trans.get("playback_start_title", "Start of the secretary's audio") + "**")
+            db_checkbox(trans.get("playback_prewarm_label", "Open the Bluetooth voice link while the AI connects"), "playback_prewarm", "chk_playback_prewarm",
+                        DEFAULTS["settings"]["playback_prewarm"] == "true")
+            db_slider(trans.get("playback_first_lead_label", "Silence before the first audio of a call (ms):"), "playback_first_lead_silence_ms", "slider_playback_first_lead",
+                      DEFAULTS["settings"]["playback_first_lead_silence_ms"], int, min_value=0, max_value=2000, step=50,
+                      help=trans.get("playback_first_lead_help", "If the first words of the secretary do not reach the caller, raise it. The link that has just been opened swallows the beginning of the audio; the silence is played while the AI connects, so it hardly delays the greeting."))
 
     # --- OWNER & IDENTITY CONFIGURATION ---
     @register_section("owner")

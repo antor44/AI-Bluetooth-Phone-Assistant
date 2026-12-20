@@ -35,6 +35,8 @@
     "hybrid_vad_min_speech_ms": "250",
     "hybrid_vad_envelope_half_life_s": "2.0",
     "playback_lead_silence_ms": "120",
+    "playback_first_lead_silence_ms": "700",
+    "playback_prewarm": "true",
     "protect_initial_greeting": "true",
     "greeting_mode": "exact",
     "paused_calls_to_phone": "false",
@@ -60,7 +62,9 @@
     "noise_warning_min_words": "3",
     "auto_cleanup_enabled": "false",
     "auto_cleanup_audio_days": "30",
-    "auto_cleanup_records_days": "30"
+    "auto_cleanup_records_days": "30",
+    "contact_filter_calls": "[]",
+    "contact_filter_messages": "[]"
   },
   "runtime_settings": {
     "daemon_state": "running",
@@ -195,11 +199,13 @@
           "price_out_per_million": null
         },
         {
-          "id": "gemini-4-hydrogen",
+          "id": "gemini-helium",
           "family": "gemini",
           "audio": true,
           "paid_plan": true,
-          "thinking_level": null,
+          "thinking_level": "minimal",
+          "replaces": ["gemini-4-hydrogen"],
+          "checked": "2026-12-19",
           "free_rpm": 5,
           "free_rpd": 20,
           "free_tpm": 250000,

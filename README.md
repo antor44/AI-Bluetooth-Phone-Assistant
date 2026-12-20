@@ -1,11 +1,11 @@
 # 📞 AI Bluetooth Phone Assistant & Switchboard
 
-![Version: 4.1](https://img.shields.io/badge/Version-4.1-brightgreen.svg)
+![Version: 4.2](https://img.shields.io/badge/Version-4.2-brightgreen.svg)
 ![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-green.svg)
 ![Linux Only](https://img.shields.io/badge/Platform-Linux-orange.svg)
 
-Author: Antonio R. | Version: 4.1 | License: GPL 3.0
+Author: Antonio R. | Version: 4.2 | License: GPL 3.0
 
 An advanced, real-time AI telephone secretary designed to handle your mobile calls via Bluetooth. Utilizing **Google Gemini 4 Live** (with Gemini 3.8 Live as a one-click option) for conversational AI and optional extra transcription (online live transcription by Google, a second transcription at the end of the call, or local **whisper.cpp**), this system acts as a fully autonomous switchboard: it answers calls, filters SPAM, takes messages in a dedicated inbox, maintains configurable context-aware memory with AI summaries for repeat callers, and provides a sleek Web GUI to manage your communications and server state.
 
@@ -336,13 +336,13 @@ The Web GUI has a **🤖 Models in use** panel (settings column). It shows which
 |---|---|---|
 | Voice of the calls | `gemini-4-live` (default) or `gemini-3.8-live` | Yes, in the panel (applies from the next call) |
 | Online transcription of the caller (optional) | `gemini-3.5-transcribe-live` | Only on or off, in *Transcription Mode* |
-| SPAM check, call analysis and summary, end-of-call text | `gemini-3.5-flash-lite` (recommended), `gemini-4-hydrogen` or `gemma-4-26b-a4b-it` | Yes, in the panel |
+| SPAM check, call analysis and summary, end-of-call text | `gemini-3.5-flash-lite` (recommended), `gemini-helium` or `gemma-4-26b-a4b-it` | Yes, in the panel |
 
 *   **`gemini-4-live`** is the default voice model. It is a unified real-time audio model: its default mode (the one used here, `thinking_level` not sent, which Google documents as the same as `MINIMAL`) cuts the time to the first audio by more than 3 times compared to Gemini 3.8 Live and adds an upgraded voice activity detection for noisy telephone (8 kHz) audio. The deeper reasoning levels (`LOW`, `MEDIUM`, `HIGH`) are **not** used: they need asynchronous tools and a different turn tracking that this program does not implement. Its pricing is the one on Google's page (below). You can switch to **`gemini-3.8-live`** in the panel at any time.
 *   **`gemini-3.5-flash-lite`** is fast, understands audio (needed to correct the transcript at the end of the call) and has a paid plan for private use.
 *   **`gemma-4-26b-a4b-it`** has many more free requests per day, but it cannot listen to the recording (no end-of-call correction with Gemini), follows the requested answer format less strictly and **exists only on the free plan**: there is no paid plan to choose, so the free-plan terms always apply (see the next point).
-*   **`gemini-4-hydrogen`** is more powerful and about 5 times more expensive than `gemini-3.5-flash-lite` (see the prices below). It has a free tier, with tight limits (see the table below), and a paid plan. For the SPAM check and the summaries the recommended model is enough; Hydrogen is there for those who want to try it.
-*   If you saved a model that is no longer offered, the program uses the recommended one and the panel tells you once.
+*   **`gemini-helium`** replaces `gemini-4-hydrogen` at the same price (about 5 times more expensive than `gemini-3.5-flash-lite`, see the prices below). It supports audio, has a free tier with tight limits (see the table below) and a paid plan, and is configured with `thinking_level: "minimal"` to reduce response time and output-token usage. For the SPAM check and the summaries the recommended model is enough; Helium is there for those who want to try it. Saved selections of `gemini-4-hydrogen` migrate automatically to `gemini-helium`.
+*   If you saved a model that is no longer offered, the program replaces it with the one configured in `replaces` inside `defaults.json` (or the recommended one otherwise) and the panel tells you once.
 
 ### 3. Free Plan vs. Paid Plan — Privacy & Terms of Use
 *   **Free plan (unpaid quota):** outside the European Economic Area (EEA), Switzerland and the United Kingdom, Google uses what you send (here: caller numbers, transcripts and audio) to improve its products, and human reviewers may read it. Google asks not to send sensitive, confidential or personal information to unpaid services, and phone calls usually contain it.
@@ -361,7 +361,7 @@ Google no longer publishes the free limits per model in its documentation: the r
 | `gemini-3.5-transcribe-live` | no daily request limit; about 20,000 tokens per minute |
 | `gemini-3.5-flash-lite` | 500 requests per day, 15 per minute, about 250,000 tokens per minute |
 | `gemma-4-26b-a4b-it` | 14,400 requests per day, 30 per minute, about 16,000 tokens per minute |
-| `gemini-4-hydrogen` | 20 requests per day, 5 per minute, about 250,000 tokens per minute |
+| `gemini-helium` | 20 requests per day, 5 per minute, about 250,000 tokens per minute |
 
 *   Each model has its own counter. Daily limits renew at **midnight Pacific time** (the panel shows the hour in your time zone). Note that `gemma-4-26b-a4b-it` has a tight per-minute token limit (~16,000 tokens/min), so checking several SPAM lookup pages in a row can hit the per-minute limit briefly even when plenty of daily requests remain.
 *   A call can use from a few to about thirty text-model requests (one per SPAM provider checked, up to 12 quick decisions, one analysis). Numbers already checked are remembered for days, so they cost nothing.
@@ -380,7 +380,7 @@ Google no longer publishes the free limits per model in its documentation: the r
     *   *Text Output:* $21.00 / 1M tokens (~$0.004 per minute).
     *   *About $0.009 per minute of speech sent, according to the public pricing information; check Google's pricing page for the current figures.*
 *   **Text Processing, Summaries & SPAM (`gemini-3.5-flash-lite`):** $0.30 / 1M tokens of input (text or audio) and $2.50 / 1M tokens of output (usually well under one cent per call). `gemma-4-26b-a4b-it` has no paid plan.
-*   **Text Processing with `gemini-4-hydrogen` (optional):** $1.50 / 1M tokens of input and $7.50 / 1M tokens of output (thinking tokens count as output).
+*   **Text Processing with `gemini-helium` (optional):** $1.50 / 1M tokens of input and $7.50 / 1M tokens of output (thinking tokens count as output; configured with `thinking_level: "minimal"` to reduce latency and output-token cost).
 
 Prices change: check [Google's pricing page](https://ai.google.dev/gemini-api/docs/pricing) for the current figures.
 
@@ -966,6 +966,7 @@ Although SQLite and the Gemini API natively process UTF-8 encoded Arabic and Heb
 
 1. **Rule of the number** (contact or wildcard): *Inherit*, *No memory for this number* or *Custom limits* (calls and max age; the boxes only count with *Custom limits*).
 2. **Rule of its category:** its own calls, max age and characters (0 = general value).
+   *Which numbers are in a category:* the link between a contact and a category is the contact's tag (the first category whose name or keywords appear in the tag). In each category, *Numbers and wildcards of this category* lets you choose several contacts and wildcard rules at once; when you press *Save Category Config* they get the name of the category as their tag (keeping their icon). If you remove one, it loses its tag only when the tag was exactly this category; if its tag has other text or it matches through the keywords, it stays, and you are told so.
 3. **Default:** earlier calls of the same number with the general limits. With the default of 0 calls to remember there is no memory until you raise it or give a number or a category its own calls.
 
 The *Memory Scope* selector can also limit everything to one level (only categories, only numbers, only global) or switch the memory off. The *global* scope shares summaries of all non-SPAM calls: an unknown caller could try to ask about other callers.
@@ -999,6 +1000,7 @@ The *Memory Scope* selector can also limit everything to one level (only categor
 * **🏷️ Call Log Labels That Follow Your Rules:** The **custom tag** and the **note** of a contact rule apply to every call of that number or wildcard, past calls included. Add or change them and the whole call log updates; clear the tag or delete the rule and each call goes back to its own classification (the one the AI gave it, or the one you chose by hand in the call log). Calls left directly to the phone (`📱 ON THE PHONE`) always keep their phone badge, even when a contact rule adds a custom tag or you choose a label by hand: both appear together (for example `📱 ON THE PHONE · 🟣 Family`). A Blacklist rule without a custom tag shows the blacklist label; calls it rejected go back to the general label when the rule is deleted. The note works as the caller name only when no name was heard during the call. A tag chosen by hand in the call log is replaced when a rule with a custom tag matches that number.
 * **🎨 Custom Tag Icons:** Every custom tag of a contact rule has an icon (color) chosen from a dropdown next to the tag text, so tags are easy to tell apart in the call log. New tags start with 🟣, a color the standard labels do not use; change it at any time or choose *No icon*. The icons offered are listed under `contact_tag_icons` in the language file (`gui.json`), and the icon is stored as the first character of the tag, so no database change is needed.
 * **🧭 Contacts & Wildcard Rules Layout:** Wildcards let one rule cover many numbers. * replaces any group of digits and ? replaces exactly one digit. Example: 626288* blocks or whitelists every number that starts with 626288. If several rules match, the exact number wins, then the most specific wildcard. The web GUI shows the list of rules first, with the form to add a new rule below it.
+* **👁️ Independent filters by categories and numbers:** above the *Call Log* and above the *Caller Messages* there are **two independent selectors** where you can choose **several categories and/or contacts or wildcard rules** at once. You can show one set of categories/numbers in *Call Log* and a different one in *Caller Messages*, and the *✖ Show everything* button clears only its own section. Both filters are saved in `switchboard.db` (`contact_filter_calls` and `contact_filter_messages`), so they persist across browser reloads, restarts and devices (including the Android app). If a category or contact rule is deleted, it is removed automatically from the saved filters. A number is counted under the rule that handles it (an exact number before a wildcard that also matches it) and a rule under the first category that fits its tag. *Mark all as read* only affects the messages shown while the *Caller Messages* filter is on.
 * **📱 The phone's own anti-spam comes first:** contact rules are applied by the switchboard, after your phone has already done its own filtering. A whitelisted number that the phone blocks or screens automatically never reaches the switchboard, so the whitelist cannot override it; fix that in the phone's own settings (unblock the number, save it as a contact, or turn that phone option off). See [SPAM filter mode and your phone's own anti-spam](#phone-antispam).
 
 <a id="spam-filter-mode"></a>
@@ -1154,11 +1156,14 @@ Changes apply from the **next call**. Change **one setting at a time**, in small
 | **Hybrid VAD** | on | on / off | The switchboard itself tells Gemini Live when the caller stopped speaking (see *Hybrid VAD* below). |
 | **Hybrid VAD · Silence that ends the speech (ms)** | 850 | from *VAD Silence Duration* to 1500 (steps of 50) | How long the switchboard must hear silence before it signals the end of the caller's speech. It is *VAD Silence Duration* plus 100 ms, and every time you change *VAD Silence Duration* it becomes that value plus 100 ms again (you can then adjust it). It can never be lower than *VAD Silence Duration*. |
 | **Hybrid VAD · Noise level counted as silence** | 0.35 | 0.1 – 0.8 (steps of 0.05) | A sound quieter than this fraction of the recent voice level counts as silence, so a steady noise such as a TV does not keep the turn open. |
+| **Open the Bluetooth voice link while the AI connects** | on | on / off | The player starts as soon as the conversation connects, with a silence in front, instead of waiting for the first sentence: the voice link that has just been opened swallows the first audio. |
+| **Silence before the first audio of a call (ms)** | 700 | 0 – 2000 (steps of 50) | The silence played at the start of the first audio of every call (restarts of the player in the middle of a call use only 120 ms). It also covers a call that comes after another one whose audio stayed on the phone (for example with SPAM filter mode on). |
 
 #### Quick troubleshooting
 
 | What you notice | What to try (one change at a time) |
 | :--- | :--- |
+| The first words of the secretary do not reach the caller | Raise *Silence before the first audio of a call* by 200–300 ms (up to 2000) and keep *Open the Bluetooth voice link while the AI connects* on. The delay of the greeting hardly grows, because that silence plays while the AI connects. |
 | She answers too slowly | Lower *VAD Silence Duration* by 50–100 ms; keep *End Sensitivity* HIGH. |
 | She waits a long time to answer when a TV or other steady noise is on | Keep *Hybrid VAD* on. If it still waits, raise *Noise level counted as silence* to 0.45–0.5. If it cuts the end of the caller's words, lower it or raise *Silence that ends the speech*. |
 | She answers while the caller is still thinking or dictating numbers | Raise *VAD Silence Duration* to 1100–1500 ms and set *End Sensitivity* to LOW. |
