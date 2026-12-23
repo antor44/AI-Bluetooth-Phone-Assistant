@@ -6,7 +6,7 @@ caller numbers & wildcards, caches SPAM lookups, stores structured caller messag
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 4.2
+Version: 4.3
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -298,7 +298,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY")
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "4.2"
+APP_VERSION = "4.3"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -1584,6 +1584,23 @@ def generate_text_sync(client: Any, model_id: str, contents: Any, config: Any) -
     except Exception as error:
         record_quota_error(model_id, error)
         raise
+
+
+# Seconds to wait before each new attempt of the call analysis when the model answers 503 (overloaded)
+ANALYSIS_RETRY_DELAYS = (5.0, 20.0)
+
+
+def generate_text_retrying_503(client: Any, model_id: str, contents: Any, config: Any) -> Any:
+    """generate_text_sync that tries again after a temporary 503. Blocks while it waits: only for worker threads."""
+    for delay in ANALYSIS_RETRY_DELAYS:
+        try:
+            return generate_text_sync(client, model_id, contents, config)
+        except Exception as error:
+            if getattr(error, "code", None) != 503:
+                raise
+            print(f"{_C_WARN}[{get_timestamp()}] {ICON_WARN}[Post-Processing] {model_id} is overloaded (503). Trying again in {delay:.0f}s...{_R}")
+            time.sleep(delay)
+    return generate_text_sync(client, model_id, contents, config)
 
 
 def migrate_text_model_choice(conn: sqlite3.Connection) -> None:
@@ -5427,7 +5444,7 @@ class PhoneAssistant:
 
         started = time.monotonic()
         try:
-            response = generate_text_sync(self.client_text, self.model_text, prompt, config)
+            response = generate_text_retrying_503(self.client_text, self.model_text, prompt, config)
 
             text_part = extract_response_text(response, default="{}")
             try:
@@ -7075,6 +7092,13 @@ class PhoneAssistant:
                 instruction = f"{bilingual_text}\n\n{instruction}"   # First thing she reads: the language rules of the main prompt were already adapted
 
         instruction += self.assistant_data.get("system_date", "\nDATE: {today_str}").format(today_str=datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+        # The AI receives the rules of every category, so it has to be told which one this number belongs to
+        number_category = self._find_memory_category(str((contact_match or {}).get("tag", "") or "").strip())
+        if number_category and str(number_category.get("prompt", "") or "").strip():
+            note = str(self.assistant_data.get("caller_category_note",
+                       "THIS NUMBER BELONGS TO THE CATEGORY {category}: apply its rules from the start of the call. "
+                       "A rule of this number, if there is one, prevails."))
+            instruction += "\n" + note.replace("{category}", str(number_category.get("category", "")).strip())
         if contact_match and contact_match.get("prompt_rules"):
             instruction += self.assistant_data.get("custom_contact_rule", "\nRule: {rule}").format(rule=contact_match["prompt_rules"])
 

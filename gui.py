@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 4.2
+Version: 4.3
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -59,7 +59,7 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "4.2"
+APP_VERSION = "4.3"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -110,7 +110,7 @@ BT_SIGNAL_WEAKEST = "▂"
 BT_SIGNAL_UNKNOWN = ""
 BT_ICON_PHONE = "📱"
 BT_ICON_OTHER = "🔹"
-BT_REFRESH_SECONDS = 2
+BT_REFRESH_SECONDS = 5
 BT_FAILURES_KEY = "bt_watchdog_failures"       # Written by the daemon: Bluetooth checks that failed in a row
 BT_FAILURES_WARN_COUNT = 3                      # Failed checks in a row from which the panel warns
 BT_STATE_STALE_SECONDS = 60.0            # The daemon watchdog heartbeat older than this means the Bluetooth state is unknown
@@ -1859,7 +1859,7 @@ def render_bluetooth_manager() -> None:
     st.caption(trans.get("ui_btm_during_call", "Nothing is done while a call is in progress."))
 
 
-@st.fragment(run_every=3)
+@st.fragment(run_every=5)
 def render_bluetooth_panel() -> None:
     """Phone Bluetooth link status and the error counters kept by the daemon's reconnection watchdog.
     It is a fragment that refreshes itself, so the status follows the daemon without reloading the page."""
@@ -1936,7 +1936,7 @@ def render_bluetooth_panel() -> None:
             _rerun_fragment()
 
 
-@st.fragment(run_every=2)
+@st.fragment(run_every=5)
 def render_tor_panel() -> None:
     """Remote-access (Tor) panel. It is a fragment that refreshes itself every 2 seconds,
     so the status follows the daemon without reloading the whole page."""
@@ -2449,24 +2449,6 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-_live_refresh_html = """
-<script>
-const runLiveRefresh = () => {
-    setTimeout(() => {
-        const mainSection = window.parent.document.querySelector('section.main');
-        if (mainSection) mainSection.click();
-        runLiveRefresh();
-    }, 3000);
-};
-runLiveRefresh();
-</script>
-"""
-
-if hasattr(st, "iframe"):
-    st.iframe(_live_refresh_html, height=1)
-else:
-    st.components.v1.html(_live_refresh_html, height=0)
-
 pending_lang = st.session_state.get("pending_lang", None)
 target_trans = localize_live_model(load_language_data(pending_lang, "gui.json")) if pending_lang else trans
 
@@ -2810,6 +2792,11 @@ def register_section(section_key: str):
     return decorator
 
 
+# Lists whose widgets only change what they show: a click in one reruns that section, not the whole page.
+# Their actions that change data call st.rerun(), which still reloads everything.
+FRAGMENT_SECTIONS = {"call_log", "messages", "contacts"}
+
+
 def render_column_sections(column_id: str) -> None:
     """Draws the visible sections of one column in the order the user chose, with a line between them. A hidden section is skipped (its code does not run).
     The options that only concern calls answered by the AI are greyed out, not changed, while the SPAM filter mode leaves the AI without calls."""
@@ -2819,6 +2806,8 @@ def render_column_sections(column_id: str) -> None:
         render_function = SECTION_RENDERERS.get(section_key)
         if render_function is None or not section_visible(section_key):
             continue
+        if section_key in FRAGMENT_SECTIONS:
+            render_function = st.fragment(render_function)
         if not is_first or column_id in COLUMNS_WITH_FIXED_HEADER:
             st.write("---")
         is_first = False
