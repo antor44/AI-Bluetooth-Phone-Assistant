@@ -1,4 +1,4 @@
-# AI Bluetooth Phone Assistant & Switchboard - Version 4.3
+# AI Bluetooth Phone Assistant & Switchboard - Version 4.4
 google-genai
 aiohttp
 curl_cffi

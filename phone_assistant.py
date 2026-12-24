@@ -6,7 +6,7 @@ caller numbers & wildcards, caches SPAM lookups, stores structured caller messag
 summaries, and interacts in real time.
 
 Author: Antonio R.
-Version: 4.3
+Version: 4.4
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -298,7 +298,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY")
 DEFAULT_PW_INPUT  = "bluez_input.00_00_00_00_00_00.0"
 DEFAULT_PW_OUTPUT = "bluez_output.00_00_00_00_00_00.1"
 
-APP_VERSION = "4.3"
+APP_VERSION = "4.4"
 DEFAULT_LANGUAGE = DEFAULTS["settings"]["language"]  # Language of a fresh install, until another one is selected in the Web GUI
 
 # Playback drain before hanging up (see PhoneAssistant.is_playback_drained).
@@ -737,7 +737,9 @@ def interleave_to_stereo(left_pcm: bytes, right_pcm: bytes) -> bytes:
 
 
 def match_contact_rule(caller_number: str, numbering: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, str]]:
-    """Matches caller_number against contacts (Exact match first, most specific wildcard second)."""
+    """Matches caller_number against contacts (exact match first, most specific wildcard second).
+    If an exact rule has an empty tag, it inherits the tag from the most specific matching wildcard
+    of the same type (whitelist/blacklist) without altering any other field of the exact rule."""
     if numbering is None:
         numbering = get_home_numbering()
     _, _, caller_candidates = normalize_phone_candidates(caller_number, numbering)
@@ -789,11 +791,21 @@ def match_contact_rule(caller_number: str, numbering: Optional[Dict[str, Any]] =
             if pat_norm in caller_candidates or pat_raw.strip() in caller_candidates:
                 exact_matches.append(entry)
 
-    if exact_matches:
-        return exact_matches[0]
-
     if wildcard_matches:
         wildcard_matches.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+    if exact_matches:
+        matched = exact_matches[0]
+        if not matched["tag"].strip() and wildcard_matches:
+            for _, _, wc_entry in wildcard_matches:
+                if wc_entry["type"] == matched["type"] and wc_entry["tag"].strip():
+                    matched = dict(matched)
+                    matched["tag"] = wc_entry["tag"]
+                    matched["tag_source"] = wc_entry["pattern"]
+                    break
+        return matched
+
+    if wildcard_matches:
         return wildcard_matches[0][2]
 
     return None
@@ -7092,13 +7104,42 @@ class PhoneAssistant:
                 instruction = f"{bilingual_text}\n\n{instruction}"   # First thing she reads: the language rules of the main prompt were already adapted
 
         instruction += self.assistant_data.get("system_date", "\nDATE: {today_str}").format(today_str=datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
-        # The AI receives the rules of every category, so it has to be told which one this number belongs to
+
+        # Category rules apply from call start ONLY when the caller's contact rule carries the tag
+        # (including a tag inherited from a matching wildcard of the same type). Previous AI-assigned call tags are never used here.
         number_category = self._find_memory_category(str((contact_match or {}).get("tag", "") or "").strip())
-        if number_category and str(number_category.get("prompt", "") or "").strip():
-            note = str(self.assistant_data.get("caller_category_note",
-                       "THIS NUMBER BELONGS TO THE CATEGORY {category}: apply its rules from the start of the call. "
-                       "A rule of this number, if there is one, prevails."))
-            instruction += "\n" + note.replace("{category}", str(number_category.get("category", "")).strip())
+        if number_category:
+            cat_name = str(number_category.get("category", "")).strip()
+            try:
+                cat_wait = float(number_category.get("wait_seconds", 0) or 0)
+            except (TypeError, ValueError):
+                cat_wait = 0.0
+            if cat_wait > 0:
+                self.category_wait_seconds = cat_wait
+                self.priority_call = True
+            tag_origin = f", tag inherited from {contact_match['tag_source']}" if contact_match and contact_match.get("tag_source") else ""
+            print(f"{_C_SERVER}[{get_timestamp()}] {ICON_INFO}[Category] Caller belongs to '{cat_name}'{tag_origin} (wait: {int(self.category_wait_seconds)}s).{_R}")
+            cat_prompt = str(number_category.get("prompt", "") or "").strip()
+            self.dbg.log(
+                "caller_category",
+                category=cat_name,
+                tag=(contact_match or {}).get("tag", ""),
+                tag_source=(contact_match or {}).get("tag_source", ""),
+                wait_seconds=self.category_wait_seconds,
+                has_prompt=bool(cat_prompt)
+            )
+            if cat_prompt:
+                cat_prompt = cat_prompt.replace("{boss_name}", self.boss_name).replace("{assistant_name}", self.assistant_name)
+                note_template = str(self.assistant_data.get(
+                    "caller_category_note",
+                    "PRIORITY OVERRIDE — THIS NUMBER BELONGS TO THE CATEGORY “{category}”: apply the following rules from the very start of the call (including language and behavior), overriding any conflicting general rule above. If this number has its own custom rule below, that one prevails:\n{rules}"
+                ))
+                if "{rules}" in note_template:
+                    note = note_template.replace("{category}", cat_name).replace("{rules}", cat_prompt)
+                else:
+                    note = f"{note_template.replace('{category}', cat_name)}\n{cat_prompt}"
+                instruction += "\n\n" + note
+
         if contact_match and contact_match.get("prompt_rules"):
             instruction += self.assistant_data.get("custom_contact_rule", "\nRule: {rule}").format(rule=contact_match["prompt_rules"])
 

@@ -4,7 +4,7 @@ AI Switchboard Web Interface - Streamlit UI for managing configurations, inbox m
 contacts/wildcards, audio/VAD parameters, Whisper models, daemon controls, and call logs.
 
 Author: Antonio R.
-Version: 4.3
+Version: 4.4
 License: GPL 3.0
 
 Copyright (c) 2026 Antonio R.
@@ -38,6 +38,7 @@ import os
 import json
 import datetime
 import time
+import threading
 import re
 import shutil
 import subprocess
@@ -59,7 +60,7 @@ from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "switchboard.db")
-APP_VERSION = "4.3"
+APP_VERSION = "4.4"
 HIDDEN_SECTIONS_SETTING = "hidden_gui_sections"   # Comma separated keys of the panel sections the user chose to hide
 BILINGUAL_MODE_SETTING = "bilingual_mode"
 BILINGUAL_LANGUAGES_SETTING = "bilingual_languages"
@@ -110,7 +111,12 @@ BT_SIGNAL_WEAKEST = "▂"
 BT_SIGNAL_UNKNOWN = ""
 BT_ICON_PHONE = "📱"
 BT_ICON_OTHER = "🔹"
-BT_REFRESH_SECONDS = 5
+BT_PANEL_REFRESH_SECONDS = 15           # Bluetooth status & phone battery (<= 60 s)
+BT_MANAGER_BUSY_REFRESH_SECONDS = 5     # Pairing / scanning / removal in progress
+BT_MANAGER_IDLE_REFRESH_SECONDS = 30    # Pairing panel idle (<= 60 s)
+TOR_ACTIVE_REFRESH_SECONDS = 5          # Tor starting / stopping
+TOR_IDLE_REFRESH_SECONDS = 15           # Tor steady off / running (<= 60 s)
+DAEMON_STATUS_REFRESH_SECONDS = 15      # Switchboard status badge (<= 60 s)
 BT_FAILURES_KEY = "bt_watchdog_failures"       # Written by the daemon: Bluetooth checks that failed in a row
 BT_FAILURES_WARN_COUNT = 3                      # Failed checks in a row from which the panel warns
 BT_STATE_STALE_SECONDS = 60.0            # The daemon watchdog heartbeat older than this means the Bluetooth state is unknown
@@ -408,16 +414,10 @@ def get_home_numbering(lang_code: str = "") -> Dict[str, Any]:
     """Loads the home country numbering plan (home_country_code, home_national_length) from the active language's spam.json."""
     active_lang = lang_code
     if not active_lang:
-        conn = None
         try:
-            conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
-            row = conn.execute("SELECT value FROM settings WHERE key='language'").fetchone()
-            active_lang = row[0] if row and row[0] else DEFAULT_LANGUAGE
+            active_lang = get_config("language", DEFAULT_LANGUAGE)
         except Exception:
             active_lang = DEFAULT_LANGUAGE
-        finally:
-            if conn:
-                conn.close()
     path = os.path.join(LANG_DIR, active_lang, "spam.json")
     if os.path.exists(path):
         try:
@@ -540,22 +540,38 @@ def load_contact_rules(conn: sqlite3.Connection, numbering: Dict[str, Any]) -> L
 
 
 def find_contact_rule(candidates: List[str], rules: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    """Returns the rule that applies to a number: exact match first, then the most specific wildcard
-    (the same precedence as match_contact_rule in phone_assistant.py)."""
+    """Returns the rule that applies to a number: exact match first, then the most specific wildcard.
+    If an exact rule has an empty tag, it inherits the tag from the most specific matching wildcard
+    of the same type (whitelist/blacklist), matching phone_assistant.py."""
     if not candidates:
         return None
-    best_rule: Optional[Dict[str, str]] = None
-    best_key: Optional[Tuple[int, int]] = None
+    exact_match: Optional[Dict[str, str]] = None
+    wildcard_matches: List[Tuple[Tuple[int, int], Dict[str, str]]] = []
     for rule in rules:
         pattern = rule["pattern_norm"]
         if "*" in pattern or "?" in pattern:
             if any(fnmatch.fnmatchcase(cand, pattern) for cand in candidates):
                 key = (len(re.sub(r"[\*\?]", "", pattern)), len(pattern))
-                if best_key is None or key > best_key:
-                    best_rule, best_key = rule, key
-        elif pattern in candidates or rule["pattern_raw"].strip() in candidates:
-            return rule
-    return best_rule
+                wildcard_matches.append((key, rule))
+        elif exact_match is None and (pattern in candidates or rule["pattern_raw"].strip() in candidates):
+            exact_match = rule
+
+    if wildcard_matches:
+        wildcard_matches.sort(key=lambda item: item[0], reverse=True)
+
+    if exact_match is not None:
+        if not exact_match["tag"].strip() and wildcard_matches:
+            for _, wc_rule in wildcard_matches:
+                if wc_rule["type"] == exact_match["type"] and wc_rule["tag"].strip():
+                    inherited = dict(exact_match)
+                    inherited["tag"] = wc_rule["tag"]
+                    inherited["tag_source"] = wc_rule["pattern_raw"]
+                    return inherited
+        return exact_match
+
+    if wildcard_matches:
+        return wildcard_matches[0][1]
+    return None
 
 
 def format_passthrough_tag(passthrough_label: str, secondary_tag: str = "") -> str:
@@ -630,7 +646,11 @@ def category_index_of_tag(tag: str, rules: List[Dict[str, Any]]) -> int:
 def contact_filter_catalog() -> Tuple[Dict[str, str], Dict[str, List[str]]]:
     """What can be chosen to filter the call log and the messages: (label of each token, numbers of each token).
     A number belongs to the rule that handles it (exact number first, then the most specific wildcard, as in the daemon) and a rule
-    belongs to the first category that fits its tag."""
+    belongs to the first category that fits its tag (inheriting a matching wildcard tag when an exact rule's tag is empty)."""
+    cached_catalog = getattr(_RUN_CACHE, "catalog", None)
+    if cached_catalog is not None:
+        return cached_catalog
+
     numbering = get_home_numbering()
     conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
     try:
@@ -658,11 +678,19 @@ def contact_filter_catalog() -> Tuple[Dict[str, str], Dict[str, List[str]]]:
         token = FILTER_TOKEN_RULE + pattern
         labels[token] = f"{CONTACT_ICON} {pattern}" + (f" — {note}" if note else "")
         numbers_by_token[token] = list(numbers_by_pattern.get(pattern, []))
-        category_index = category_index_of_tag(tag, categories)
+        effective_tag = tag
+        if not (effective_tag or "").strip() and not any(ch in pattern for ch in ("*", "?")):
+            effective_rule = find_contact_rule(normalize_phone_candidates(pattern, numbering)[2], rules)
+            if effective_rule and effective_rule["tag"]:
+                effective_tag = effective_rule["tag"]
+        category_index = category_index_of_tag(effective_tag, categories)
         if category_index >= 0:
             category_name = str(categories[category_index].get("category", "")).strip().lower()
             numbers_by_token.setdefault(FILTER_TOKEN_CATEGORY + category_name, []).extend(numbers_by_pattern.get(pattern, []))
-    return labels, numbers_by_token
+
+    result = (labels, numbers_by_token)
+    _RUN_CACHE.catalog = result
+    return result
 
 
 def contact_filter_state_key(section: str) -> str:
@@ -1405,26 +1433,85 @@ LOCALIZED_KEYS = [
     "assistant_voice_female", "assistant_voice_male"   # The voice saved for each gender (ASSISTANT_VOICE_BY_GENDER_PREFIX + gender key)
 ]
 
+_RUN_CACHE = threading.local()
+
+
+def begin_settings_cache() -> None:
+    """Loads all settings once into a thread-local dict and resets the per-run filter catalog cache."""
+    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+    try:
+        values = dict(conn.execute("SELECT key, value FROM settings").fetchall())
+    finally:
+        conn.close()
+    _RUN_CACHE.settings = values
+    _RUN_CACHE.catalog = None
+
+
+def invalidate_settings_cache() -> None:
+    """Clears the thread-local caches so the next read queries SQLite."""
+    _RUN_CACHE.settings = None
+    _RUN_CACHE.catalog = None
 
 def get_config(key: str, default_value: str) -> str:
-    """Retrieves standard or localized configuration elements from the database."""
-    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
-    res_lang = conn.execute("SELECT value FROM settings WHERE key='language'").fetchone()
-    current_lang = res_lang[0] if res_lang else DEFAULT_LANGUAGE
+    """Retrieves standard or localized configuration elements from the per-run cache (or SQLite)."""
+    values = getattr(_RUN_CACHE, "settings", None)
+    if values is None:
+        begin_settings_cache()
+        values = _RUN_CACHE.settings
+    current_lang = values.get("language", DEFAULT_LANGUAGE)
 
     if key in LOCALIZED_KEYS:
         lang_key = f"{current_lang}_{key}"
-        res = conn.execute("SELECT value FROM settings WHERE key=?", (lang_key,)).fetchone()
-        if res is not None:
-            conn.close()
-            return res[0]
+        if lang_key in values:
+            return values[lang_key]
         if key == "spam_providers":
-            conn.close()
             return default_value
 
-    res_global = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-    conn.close()
-    return res_global[0] if res_global is not None else default_value
+    return values.get(key, default_value)
+
+
+def has_config(key: str) -> bool:
+    """True when a setting has ever been stored (an empty value still counts), using the same lookup order as get_config."""
+    values = getattr(_RUN_CACHE, "settings", None)
+    if values is None:
+        begin_settings_cache()
+        values = _RUN_CACHE.settings
+    current_lang = values.get("language", DEFAULT_LANGUAGE)
+
+    if key == "spam_providers":
+        return f"{current_lang}_{key}" in values
+    if key in LOCALIZED_KEYS:
+        return (f"{current_lang}_{key}" in values) or (key in values)
+    return key in values
+
+
+def set_config(key: str, value: Any) -> None:
+    """Persists standard or localized settings dynamically to the database and updates the per-run cache."""
+    str_value = str(value)
+    values = getattr(_RUN_CACHE, "settings", None)
+    if values is not None:
+        current_lang = values.get("language", DEFAULT_LANGUAGE)
+    else:
+        conn_lang = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+        try:
+            res_lang = conn_lang.execute("SELECT value FROM settings WHERE key='language'").fetchone()
+            current_lang = res_lang[0] if res_lang else DEFAULT_LANGUAGE
+        finally:
+            conn_lang.close()
+
+    db_key = f"{current_lang}_{key}" if key in LOCALIZED_KEYS else key
+
+    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
+    try:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (db_key, str_value))
+        conn.commit()
+    finally:
+        conn.close()
+
+    if values is not None:
+        values[db_key] = str_value
+        if key in ("language", "memory_rules"):
+            _RUN_CACHE.catalog = None
 
 
 def ram_state_path() -> str:
@@ -1446,39 +1533,6 @@ def get_volatile(key: str, default_value: str) -> str:
         except (OSError, ValueError):
             pass
     return get_config(key, default_value)
-
-
-def has_config(key: str) -> bool:
-    """True when a setting has ever been stored (an empty value still counts), using the same lookup order as get_config."""
-    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
-    res_lang = conn.execute("SELECT value FROM settings WHERE key='language'").fetchone()
-    current_lang = res_lang[0] if res_lang else DEFAULT_LANGUAGE
-
-    if key == "spam_providers":
-        keys_to_check = [f"{current_lang}_{key}"]
-    elif key in LOCALIZED_KEYS:
-        keys_to_check = [f"{current_lang}_{key}", key]
-    else:
-        keys_to_check = [key]
-    found = any(
-        conn.execute("SELECT 1 FROM settings WHERE key=?", (k,)).fetchone() is not None
-        for k in keys_to_check
-    )
-    conn.close()
-    return found
-
-
-def set_config(key: str, value: Any) -> None:
-    """Persists standard or localized settings dynamically to the database."""
-    conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
-    res_lang = conn.execute("SELECT value FROM settings WHERE key='language'").fetchone()
-    current_lang = res_lang[0] if res_lang else DEFAULT_LANGUAGE
-
-    db_key = f"{current_lang}_{key}" if key in LOCALIZED_KEYS else key
-
-    conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (db_key, str(value)))
-    conn.commit()
-    conn.close()
 
 
 def count_model_request(model_id: str) -> None:
@@ -1753,10 +1807,31 @@ def bt_send_command(action: str, address: str = "", reset_services: bool = False
     set_config(BT_COMMAND_SETTING, json.dumps({"id": command_id, "action": action, "address": address, "reset_services": reset_services, "has_password": has_password}))
 
 
-@st.fragment(run_every=BT_REFRESH_SECONDS)
+def _safe_bt_manager_refresh_seconds() -> int:
+    try:
+        if bt_result_is_active(bt_read_result()):
+            return BT_MANAGER_BUSY_REFRESH_SECONDS
+    except Exception:
+        pass
+    return BT_MANAGER_IDLE_REFRESH_SECONDS
+
+
+def _safe_tor_refresh_seconds() -> int:
+    try:
+        status = get_config("tor_status", "off")
+        enabled = get_config("tor_enabled", "false").strip().lower() == "true"
+        if status in ("starting", "stopping") or (enabled and status == "off"):
+            return TOR_ACTIVE_REFRESH_SECONDS
+    except Exception:
+        pass
+    return TOR_IDLE_REFRESH_SECONDS
+
+
+@st.fragment(run_every=_safe_bt_manager_refresh_seconds())
 def render_bluetooth_manager() -> None:
     """Pair a new phone and remove old ones with the mouse. The daemon does the work (BlueZ, bluetoothctl, systemctl); this panel
     sends the commands and shows the device list and the result."""
+    begin_settings_cache()
     manage_enabled = db_checkbox(trans.get("ui_btm_enable", "Allow pairing and removing phones from this panel"), BT_GUI_MANAGE_SETTING, "chk_bt_gui_manage", True)
     if not manage_enabled:
         st.caption(trans.get("ui_btm_disabled", "Turned off: phones can only be paired from the terminal (see the README)."))
@@ -1799,7 +1874,7 @@ def render_bluetooth_manager() -> None:
         st.warning(trans.get("ui_btm_old_phone_warning", "A phone is already paired. The switchboard works with one phone at a time: remove the old one below first, or oFono may fail and the calls may be silent."))
     if st.button(trans.get("ui_btm_scan", "🔍 Search for devices"), key="btn_bt_scan", disabled=controls_disabled, use_container_width=True):
         bt_send_command("scan")
-        st.rerun(scope="fragment")
+        st.rerun()
     show_all = st.checkbox(trans.get("ui_btm_show_all", "Show also devices that are not phones or have no name"), key="chk_bt_show_all")
     candidates = [device for device in devices if not device.get("paired") and (show_all or (device.get("is_phone") and device.get("named")))]
     if not candidates:
@@ -1809,7 +1884,7 @@ def render_bluetooth_manager() -> None:
         name_col.markdown(f"{BT_ICON_PHONE if device.get('is_phone') else BT_ICON_OTHER} **{device.get('name', '')}**  \n`{device.get('address', '')}` {bt_signal_bars(device.get('rssi'))}")
         if action_col.button(trans.get("ui_btm_pair_button", "Pair"), key=f"btn_bt_pair_{device.get('address')}", disabled=controls_disabled, use_container_width=True):
             bt_send_command("pair", str(device.get("address", "")))
-            st.rerun(scope="fragment")
+            st.rerun()
 
     # --- Remove a phone and reset the audio / telephony services ---
     st.markdown("**" + trans.get("ui_btm_remove_title", "🗑️ Remove a phone and reset audio and telephony") + "**")
@@ -1837,32 +1912,33 @@ def render_bluetooth_manager() -> None:
             if confirmed:
                 st.session_state["bt_confirm_remove"] = ""
                 bt_send_command("remove", address, reset_services=reset_after, sudo_password=typed_password)
-                st.rerun(scope="fragment")
+                st.rerun()
             if st.button(trans.get("ui_btm_confirm_no", "Cancel"), key=f"btn_bt_remove_no_{address}", use_container_width=True):
                 st.session_state["bt_confirm_remove"] = ""
-                st.rerun(scope="fragment")
+                st.rerun()
         elif action_col.button(trans.get("ui_btm_remove_button", "Remove"), key=f"btn_bt_remove_{address}", disabled=controls_disabled, use_container_width=True):
             st.session_state["bt_confirm_remove"] = address
-            st.rerun(scope="fragment")
+            st.rerun()
     if st.session_state.get("bt_confirm_reset"):
         confirmed, typed_password = _confirmation_form("form_bt_reset", trans.get("ui_btm_reset_confirm", "Yes, restart"))
         if confirmed:
             st.session_state["bt_confirm_reset"] = False
             bt_send_command("reset", sudo_password=typed_password)
-            st.rerun(scope="fragment")
+            st.rerun()
         if st.button(trans.get("ui_btm_confirm_no", "Cancel"), key="btn_bt_reset_no", use_container_width=True):
             st.session_state["bt_confirm_reset"] = False
-            st.rerun(scope="fragment")
+            st.rerun()
     elif st.button(trans.get("ui_btm_reset_only", "🔄 Only restart Bluetooth, oFono and audio services"), key="btn_bt_reset_only", disabled=controls_disabled, use_container_width=True):
         st.session_state["bt_confirm_reset"] = True
-        st.rerun(scope="fragment")
+        st.rerun()
     st.caption(trans.get("ui_btm_during_call", "Nothing is done while a call is in progress."))
 
 
-@st.fragment(run_every=5)
+@st.fragment(run_every=BT_PANEL_REFRESH_SECONDS)
 def render_bluetooth_panel() -> None:
     """Phone Bluetooth link status and the error counters kept by the daemon's reconnection watchdog.
     It is a fragment that refreshes itself, so the status follows the daemon without reloading the page."""
+    begin_settings_cache()
     def _counter(key: str) -> int:
         try:
             return int(float(get_config(key, "0")))
@@ -1936,10 +2012,11 @@ def render_bluetooth_panel() -> None:
             _rerun_fragment()
 
 
-@st.fragment(run_every=5)
+@st.fragment(run_every=_safe_tor_refresh_seconds())
 def render_tor_panel() -> None:
-    """Remote-access (Tor) panel. It is a fragment that refreshes itself every 2 seconds,
-    so the status follows the daemon without reloading the whole page."""
+    """Remote-access (Tor) panel. It is a fragment that refreshes itself automatically
+    (5 s while starting/stopping, 15 s when steady) without reloading the whole page."""
+    begin_settings_cache()
     with st.container(border=True):
         st.caption(trans.get("ui_tor_desc", "Lets the Android app reach this panel through a private Tor onion service."))
 
@@ -1984,7 +2061,7 @@ def render_tor_panel() -> None:
                 st.session_state.confirm_tor_disable = False
                 set_config("tor_enabled", "true")
                 st.toast(trans.get("ui_toast_tor_enabled", "Remote access enabled"))
-                _rerun_fragment()
+                st.rerun()
         elif not st.session_state.confirm_tor_disable:
             if st.button(trans.get("ui_btn_tor_disable", "⏹️ Disable remote access"), key="btn_tor_disable", use_container_width=True):
                 st.session_state.confirm_tor_disable = True
@@ -1997,7 +2074,7 @@ def render_tor_panel() -> None:
                     st.session_state.confirm_tor_disable = False
                     set_config("tor_enabled", "false")
                     st.toast(trans.get("ui_toast_tor_disabled", "Remote access disabled"))
-                    _rerun_fragment()
+                    st.rerun()
             with tc2:
                 if st.button(trans.get("modal_btn_cancel", "❌ Cancel"), key="btn_tor_disable_no", use_container_width=True):
                     st.session_state.confirm_tor_disable = False
@@ -2238,15 +2315,18 @@ def synthesize_voice_preview(phrase: str, voice_name: str, speech_language_code:
     return pcm_to_wav_bytes(pcm_audio), ""
 
 
+@st.cache_data(show_spinner=False)
+def _load_language_json_cached(path: str, mtime_ns: int) -> Dict[str, Any]:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def load_language_data(lang_code: str, file_name: str = "gui.json") -> Dict[str, Any]:
     path = os.path.join(LANG_DIR, lang_code, file_name)
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
+    try:
+        return _load_language_json_cached(path, os.stat(path).st_mtime_ns)
+    except Exception:
+        return {}
 
 
 def apply_language_defaults(lang_code: str) -> None:
@@ -2318,6 +2398,7 @@ def migrate_category_prompts() -> None:
 
 
 init_db()
+begin_settings_cache()
 
 # Clear widget session state at the very start of the rerun (before any widgets are instantiated)
 if st.session_state.pop("_clear_session_on_rerun", False):
@@ -2348,6 +2429,7 @@ if not st.session_state.get("call_base_labels_ready"):
 # Language defaults are written only on the first run of a language, never because a field was left empty.
 if not has_config("assistant_name"):
     apply_language_defaults(current_lang)
+    invalidate_settings_cache()
 
 if not has_config("initial_greeting"):
     set_config("initial_greeting", trans.get("default_legal_warning", ""))
@@ -2473,6 +2555,7 @@ def confirm_language_dialog() -> None:
             conn.commit()
             conn.close()
             apply_language_defaults(st.session_state.pending_lang)
+            invalidate_settings_cache()
             st.session_state.pending_lang = None
             st.session_state["_clear_session_on_rerun"] = True
             st.rerun()
@@ -2965,6 +3048,7 @@ col1, col2, col3 = st.columns([1.45, 1.15, 1.25])
 with col1:
     @register_section("call_log")
     def _render_section_call_log():
+        begin_settings_cache()
         st.subheader(trans.get("call_log_title", "📝 Call Log & Recordings"))
         show_system_msg = st.checkbox(
             trans.get("show_system_msg_label", "Show system messages"),
@@ -3105,11 +3189,11 @@ with col1:
                                         conn2.close()
                                         st.session_state[edit_key] = None
                                         st.toast(trans.get("ui_toast_phrase_updated", "Updated"))
-                                        st.rerun()
+                                        st.rerun(scope="fragment")
                                 with col_cancel:
                                     if st.button("✖", key=f"cancel_{id_call}_{idx_b}"):
                                         st.session_state[edit_key] = None
-                                        st.rerun()
+                                        st.rerun(scope="fragment")
                             else:
                                 col_txt, col_edit, col_del = st.columns([6, 0.55, 0.55])
                                 with col_txt:
@@ -3119,7 +3203,7 @@ with col1:
                                 with col_edit:
                                     if st.button("✏️", key=f"edit_btn_{id_call}_{idx_b}"):
                                         st.session_state[edit_key] = idx_b
-                                        st.rerun()
+                                        st.rerun(scope="fragment")
                                 with col_del:
                                     del_confirm_key = f"del_confirm_{id_call}_{idx_b}"
                                     if del_confirm_key not in st.session_state:
@@ -3128,7 +3212,7 @@ with col1:
                                     if not st.session_state[del_confirm_key]:
                                         if st.button("🗑️", key=f"del_phrase_{id_call}_{idx_b}"):
                                             st.session_state[del_confirm_key] = True
-                                            st.rerun()
+                                            st.rerun(scope="fragment")
                                     else:
                                         c_yes, c_no = st.columns(2)
                                         with c_yes:
@@ -3141,11 +3225,11 @@ with col1:
                                                 conn2.close()
                                                 st.session_state[del_confirm_key] = False
                                                 st.toast(trans.get("ui_toast_phrase_deleted", "Deleted"))
-                                                st.rerun()
+                                                st.rerun(scope="fragment")
                                         with c_no:
                                             if st.button("X", key=f"del_no_{id_call}_{idx_b}"):
                                                 st.session_state[del_confirm_key] = False
-                                                st.rerun()
+                                                st.rerun(scope="fragment")
 
                     render_pending_transcript(pending_lines, pending_rows, header_original, header_translation)
 
@@ -3164,8 +3248,7 @@ with col1:
                             with col_audio:
                                 st.caption(label_audio)
                                 try:
-                                    with open(path_audio, "rb") as f:
-                                        st.audio(f.read(), format=audio_mime_type(path_audio))
+                                    st.audio(path_audio, format=audio_mime_type(path_audio))
                                 except Exception:
                                     pass
 
@@ -3207,7 +3290,7 @@ with col1:
                             conn_loc.commit()
                             conn_loc.close()
                             st.toast(trans.get("ui_toast_tag_updated", "Tag updated"))
-                            st.rerun()
+                            st.rerun(scope="fragment")
 
                     with c_edit2:
                         corr_name = st.text_input(
@@ -3229,7 +3312,7 @@ with col1:
                             conn_loc.commit()
                             conn_loc.close()
                             st.toast(trans.get("ui_toast_caller_updated", "Caller data updated"))
-                            st.rerun()
+                            st.rerun(scope="fragment")
 
                     st.write("")
                     c_act1, c_act2, c_act3, c_act4, c_act5 = st.columns(5)
@@ -3244,7 +3327,7 @@ with col1:
                                 conn_loc.commit()
                                 conn_loc.close()
                                 st.toast(trans.get("ui_toast_audio_deleted", "Audio deleted"))
-                                st.rerun()
+                                st.rerun(scope="fragment")
                     with c_act2:
                         if st.button(trans.get("ui_btn_delete_record", "Delete Record"), key=f"delreg_{id_call}"):
                             for ap_to_del in (audio_path, client_audio_path):
@@ -3255,7 +3338,7 @@ with col1:
                             conn_loc.commit()
                             conn_loc.close()
                             st.toast(trans.get("ui_toast_record_deleted", "Record deleted"))
-                            st.rerun()
+                            st.rerun(scope="fragment")
                     with c_act3:
                         if st.button(trans.get("ui_btn_whitelist", "Whitelist"), key=f"wht_{id_call}"):
                             norm_num = normalize_phone_pattern(number)
@@ -3273,10 +3356,10 @@ with col1:
                             st.rerun()
                     with c_act5:
                         if st.button(trans.get("ui_btn_check_spam", "Check SPAM"), key=f"spamchk_{id_call}"):
-                            # The SPAM test box is built later in this same run: its value can still be set from here
                             st.session_state["spam_test_num_inp"] = number
                             st.session_state["spam_test_expanded"] = True
                             st.toast(trans.get("ui_toast_spam_prefilled", "Number copied to the SPAM test box in the settings column."))
+                            st.rerun()
                     with c_act4:
                         if st.button(trans.get("ui_btn_blacklist", "Blacklist"), key=f"blk_{id_call}"):
                             norm_num = normalize_phone_pattern(number)
@@ -3305,6 +3388,7 @@ with col1:
 with col2:
     @register_section("messages")
     def _render_section_messages():
+        begin_settings_cache()
         _, filter_condition, filter_params = active_contact_filter(FILTER_SECTION_MESSAGES)
         conn = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
         messages_rows = conn.execute(
@@ -3332,7 +3416,7 @@ with col2:
                 conn_m.execute(f"UPDATE messages SET is_read=1 WHERE is_read=0{filter_condition}", filter_params)   # Only the shown messages when a messages filter is active
                 conn_m.commit()
                 conn_m.close()
-                st.rerun()
+                st.rerun(scope="fragment")
 
             filtered_msgs = [m for m in messages_rows if (not show_unread_only or m[7] == 0)]
             if filtered_msgs:
@@ -3357,14 +3441,14 @@ with col2:
                                 conn_m.execute("UPDATE messages SET is_read=? WHERE id=?", (new_state, msg_id))
                                 conn_m.commit()
                                 conn_m.close()
-                                st.rerun()
+                                st.rerun(scope="fragment")
                         with mc2:
                             if st.button(trans.get("ui_btn_delete_msg", "🗑️ Delete"), key=f"msg_del_{msg_id}", use_container_width=True):
                                 conn_m = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
                                 conn_m.execute("DELETE FROM messages WHERE id=?", (msg_id,))
                                 conn_m.commit()
                                 conn_m.close()
-                                st.rerun()
+                                st.rerun(scope="fragment")
                 render_pager("messages_page", len(filtered_msgs), MESSAGES_PAGE_SIZE, "messages")
             else:
                 msgs_text_keys = FILTER_TEXT_KEYS[FILTER_SECTION_MESSAGES]
@@ -3372,6 +3456,7 @@ with col2:
 
     @register_section("contacts")
     def _render_section_contacts():
+        begin_settings_cache()
         st.subheader(trans.get("ui_managed_contacts", "Managed contacts & wildcard rules:"))
         if spam_filter_on:
             st.info(trans.get("ui_spam_filter_contacts_note", "SPAM filter mode is on: every number of the whitelist stays on the phone and the blacklist still rejects. The instructions, greeting, memory and phone options of each rule are kept but not used until you turn the mode off."))
@@ -3380,6 +3465,10 @@ with col2:
         conn.close()
 
         if contacts:
+            st.info(trans.get(
+                "ui_contact_manual_save_notice",
+                "Unlike the general settings (which save automatically), changes in a rule or contact are NOT saved until you press “Update” (or “Save Rule” for a new one)."
+            ))
             contacts_page = clamp_page("contacts_page", len(contacts), CONTACTS_PAGE_SIZE)
             contacts_start = contacts_page * CONTACTS_PAGE_SIZE
             for c_row in contacts[contacts_start:contacts_start + CONTACTS_PAGE_SIZE]:
@@ -3436,9 +3525,32 @@ with col2:
                         help=trans.get("ui_form_passthrough_help", "The switchboard does not answer: the call rings on the phone and, when you answer, the audio stays on the phone instead of going through Bluetooth.")
                     )
                     edit_mem_mode, edit_mem_calls, edit_mem_days = contact_memory_widgets(f"edit_c_{ckey}", c_mem_mode, c_mem_calls, c_mem_days, disabled=spam_filter_on, limits_follow_mode=True)
+                    has_unsaved_contact_changes = (
+                        normalize_phone_pattern(edit_num) != normalize_phone_pattern(c_num)
+                        or edit_type != c_type
+                        or edit_tag != (c_tag or "")
+                        or edit_note.strip() != (c_note or "")
+                        or edit_prompt.strip() != (c_prompt or "")
+                        or edit_greeting.strip() != (c_greeting or "")
+                        or edit_greeting_mode != (c_greeting_mode or "")
+                        or bool(edit_passthrough) != bool(c_passthrough)
+                        or edit_mem_mode != (c_mem_mode or "")
+                        or edit_mem_calls != (int(c_mem_calls) if c_mem_mode == "custom" and c_mem_calls is not None else None)
+                        or edit_mem_days != (int(c_mem_days) if c_mem_mode == "custom" and c_mem_days is not None else None)
+                    )
+                    if has_unsaved_contact_changes:
+                        st.warning(trans.get(
+                            "ui_contact_unsaved_warning",
+                            "You have unsaved changes in this rule. Press “Update” to apply them."
+                        ))
                     eb1, eb2 = st.columns(2)
                     with eb1:
-                        if st.button(trans.get("ui_btn_update_contact", "💾 Update"), key=f"btn_upd_c_{ckey}", use_container_width=True):
+                        if st.button(
+                            trans.get("ui_btn_update_contact", "💾 Update"),
+                            key=f"btn_upd_c_{ckey}",
+                            type="primary" if has_unsaved_contact_changes else "secondary",
+                            use_container_width=True
+                        ):
                             norm_new_num = normalize_phone_pattern(edit_num)
                             conn_c = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
                             if norm_new_num != c_num:
@@ -3530,6 +3642,23 @@ with col3:
     if st.session_state.pending_lang:
         confirm_language_dialog()
 
+    @st.fragment(run_every=DAEMON_STATUS_REFRESH_SECONDS)
+    def render_daemon_status_badge() -> None:
+        begin_settings_cache()
+        daemon_state = get_config("daemon_state", "running")
+        try:
+            last_hb = float(get_volatile("daemon_heartbeat", "0"))
+        except ValueError:
+            last_hb = 0.0
+        hb_age = time.time() - last_hb
+        if daemon_state == "stopped" or hb_age > DAEMON_HEARTBEAT_STALE_SECONDS:
+            status_badge = trans.get("ui_daemon_status_stopped", "🔴 Stopped / Offline")
+        elif daemon_state == "paused":
+            status_badge = trans.get("ui_daemon_status_paused", "⏸️ Paused (Calls ring without answering)")
+        else:
+            status_badge = trans.get("ui_daemon_status_running", "🟢 Active (Listening for calls)")
+        st.markdown(f"**{trans.get('ui_daemon_status_label', 'Status:')}** {status_badge}")
+
     @register_section("daemon")
     def _render_section_daemon():
         # --- DAEMON CONTROLS & FULL LINUX SERVER REBOOT (WITH SUDO PASSWORD INPUT) ---
@@ -3542,14 +3671,7 @@ with col3:
                 last_hb = 0.0
             hb_age = time.time() - last_hb
 
-            if daemon_state == "stopped" or hb_age > DAEMON_HEARTBEAT_STALE_SECONDS:
-                status_badge = trans.get("ui_daemon_status_stopped", "🔴 Stopped / Offline")
-            elif daemon_state == "paused":
-                status_badge = trans.get("ui_daemon_status_paused", "⏸️ Paused (Calls ring without answering)")
-            else:
-                status_badge = trans.get("ui_daemon_status_running", "🟢 Active (Listening for calls)")
-
-            st.markdown(f"**{trans.get('ui_daemon_status_label', 'Status:')}** {status_badge}")
+            render_daemon_status_badge()
 
             daemon_stopped = daemon_state == "stopped" or hb_age > DAEMON_HEARTBEAT_STALE_SECONDS
             can_restart_from_gui = bool(daemon_start_method())
@@ -4015,7 +4137,7 @@ with col3:
                     st.session_state.pop(f"{prefix}_{position}_{current_lang}", None)
 
         def move_category_callback(from_index: int, to_index: int) -> None:
-            """Swaps two categories (their order is their priority) and saves the list. What is typed in the fields of every category is saved too."""
+            """Swaps two categories (their order is their priority) and saves the list, including typed fields and pending number selections."""
             try:
                 saved_rules = json.loads(get_config("memory_rules", "[]"))
             except Exception:
@@ -4023,6 +4145,7 @@ with col3:
             if not (0 <= from_index < len(saved_rules) and 0 <= to_index < len(saved_rules)):
                 return
             rules_now: List[Dict[str, Any]] = []
+            pending_number_changes: List[Tuple[int, str, List[str], List[str]]] = []
             for position, saved_rule in enumerate(saved_rules):
                 suffix = f"{position}_{current_lang}"
                 if f"cat_{suffix}" in st.session_state:
@@ -4037,8 +4160,16 @@ with col3:
                         "greeting": str(st.session_state.get(f"greeting_{suffix}", "")).strip(),
                         "greeting_mode": st.session_state.get(f"greeting_mode_{suffix}", saved_rule.get("greeting_mode", ""))
                     })
+                    if f"catnums_{suffix}" in st.session_state and f"catnums_sync_{suffix}" in st.session_state:
+                        members_before = list(st.session_state.get(f"catnums_sync_{suffix}", ()))
+                        chosen_now = list(st.session_state.get(f"catnums_{suffix}", members_before))
+                        pending_number_changes.append((position, str(saved_rule.get("category", "")), members_before, chosen_now))
                 else:
                     rules_now.append(saved_rule)
+            if pending_number_changes:
+                contacts_changed, _ = apply_category_number_changes(pending_number_changes, rules_now)
+                if contacts_changed:
+                    recalculate_call_labels(assistant_labels, in_progress_label)
             rules_now[from_index], rules_now[to_index] = rules_now[to_index], rules_now[from_index]
             set_config("memory_rules", json.dumps(rules_now, ensure_ascii=False))
             purge_category_widget_state()
@@ -4059,8 +4190,27 @@ with col3:
 
         if len(rules) > 1:
             st.caption(trans.get("ui_cat_order_help", ""))
+        if rules:
+            st.info(trans.get(
+                "ui_cat_manual_save_notice",
+                "Unlike the general settings above (which save automatically), changes inside categories and their number/wildcard selectors are NOT saved until you press Save Configuration below."
+            ))
 
         saved_rules_snapshot = [dict(saved_rule) for saved_rule in rules]
+        
+        def _normalize_category_rule(rule: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "category": str(rule.get("category", "")).strip(),
+                "keywords": [str(k).strip().lower() for k in rule.get("keywords", []) if str(k).strip()],
+                "days": int(rule.get("days", 7) or 7),
+                "calls": int(rule.get("calls", 0) or 0),
+                "chars": int(rule.get("chars", 0) or 0),
+                "wait_seconds": int(rule.get("wait_seconds", 120) or 120),
+                "prompt": str(rule.get("prompt", "") or "").strip(),
+                "greeting": str(rule.get("greeting", "") or "").strip(),
+                "greeting_mode": str(rule.get("greeting_mode", "") or "").strip(),
+            }
+        
         conn_cat = sqlite3.connect(DB_PATH, timeout=DB_BUSY_TIMEOUT_SECONDS)
         category_contact_rows = conn_cat.execute("SELECT number, tag, note FROM contacts ORDER BY number").fetchall()
         conn_cat.close()
@@ -4126,7 +4276,20 @@ with col3:
                         purge_category_widget_state()
                         st.rerun()
 
-        if st.button(trans.get("save_memory_btn", "💾 Save Category Config")):
+        has_unsaved_category_changes = (
+            [_normalize_category_rule(r) for r in rules] != [_normalize_category_rule(r) for r in saved_rules_snapshot]
+            or any(sorted(chosen) != sorted(members) for _, _, members, chosen in category_number_changes)
+        )
+        if has_unsaved_category_changes:
+            st.warning(trans.get(
+                "ui_cat_unsaved_warning",
+                "You have unsaved changes in the categories. Press Save Category Config to apply them."
+            ))
+
+        if st.button(
+            trans.get("save_memory_btn", "💾 Save Category Config"),
+            type="primary" if has_unsaved_category_changes else "secondary"
+        ):
             set_config("memory_rules", json.dumps(rules, ensure_ascii=False))
             contacts_changed, numbers_kept = apply_category_number_changes(category_number_changes, rules)
             if contacts_changed:
@@ -4134,6 +4297,7 @@ with col3:
             st.success(trans.get("ui_toast_saved", "Saved successfully"))
             if numbers_kept:
                 st.info(trans.get("ui_cat_numbers_kept", "{count} removed number(s) keep this category: their tag has other text or they match through the keywords. Edit their tag in Contacts.").format(count=numbers_kept))
+            st.rerun()
 
     @register_section("priority_keywords")
     def _render_section_priority_keywords():
